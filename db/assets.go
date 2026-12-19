@@ -112,6 +112,10 @@ type AssetStore struct {
 	// scopeAutoApprove 返回 scope_auto_approve 策略（off/covered/all）。nil = off，
 	// 即 S1 人工审批。server 装配时注入（读取设置表 + 环境变量覆盖）。
 	scopeAutoApprove func() string
+	// touched 记录本次事务里写入的资产行，提交前统一做一次自动归段。放在收尾
+	// 而不是每条写入之后：同一事务里后续语句可能还会改企业的归属或 task_ids，
+	// 归段按企业边界收口，必须看到最终的值。nil 表示不在受管事务里，写入后立即归段。
+	touched *[]int64
 }
 
 // SetScopeAutoApprove wires the runtime policy provider on this instance.
@@ -146,11 +150,13 @@ func (s *AssetStore) withCompanyScopeMutation(fn func(*AssetStore) (int64, error
 	if err := lockCompanyScopeMutation(tx); err != nil {
 		return 0, err
 	}
-	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
+	touched := []int64{}
+	scoped := &AssetStore{db: s.db, company: s.company, tx: tx, touched: &touched}
 	id, err := fn(scoped)
 	if err != nil {
 		return 0, err
 	}
+	scoped.autoAssignTouched()
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
@@ -431,6 +437,9 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
     task_ids   = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     last_seen  = now()
 RETURNING id`, req.IP, csegVal, boundDomains, openPortsJSON, companyID, taskIDs).Scan(&id)
+	if err == nil {
+		s.touchSegment(id)
+	}
 	return id, err
 }
 
@@ -833,6 +842,7 @@ RETURNING id`,
 			TaskID:       req.TaskID,
 		})
 	}
+	s.touchSegment(id)
 	return id, nil
 }
 
@@ -964,6 +974,7 @@ RETURNING id`,
 		})
 	}
 	s.linkHostAssets(domain, rootDomain, req.TaskID)
+	s.touchSegment(id)
 	return id, nil
 }
 
@@ -1090,6 +1101,7 @@ RETURNING id`,
 	if req.IP != "" {
 		_, _ = s.UpsertIP(UpsertIPReq{IP: req.IP, TaskID: req.TaskID})
 	}
+	s.touchSegment(id)
 	return id, nil
 }
 

@@ -23,10 +23,12 @@ func (s *AssetStore) RunInTx(fn func(*AssetStore) error) error {
 	if err := lockCompanyScopeMutation(tx); err != nil {
 		return err
 	}
-	scoped := &AssetStore{db: s.db, company: s.company, tx: tx, scopeAutoApprove: s.scopeAutoApprove}
+	touched := []int64{}
+	scoped := &AssetStore{db: s.db, company: s.company, tx: tx, scopeAutoApprove: s.scopeAutoApprove, touched: &touched}
 	if err := fn(scoped); err != nil {
 		return err
 	}
+	scoped.autoAssignTouched()
 	return tx.Commit()
 }
 

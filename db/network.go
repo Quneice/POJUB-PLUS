@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"net"
 	"strings"
 )
@@ -140,6 +141,14 @@ RETURNING id`, companyID, cidr, strings.TrimSpace(req.Label), layer, parentID, s
 		strings.TrimSpace(req.Source), confidence, strings.TrimSpace(req.Evidence)).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("upsert segment: %w", err)
+	}
+	// 新网段（或改了 CIDR 的网段）可能覆盖此前登记的资产：登记后回填一次。
+	segmentsSeen.Bool.Store(true)
+	changed, berr := n.db.AutoAssignSegmentMembership(id)
+	if berr != nil {
+		log.Printf("[network] 网段 #%d 登记后的归段回填失败: %v", id, berr)
+	} else if changed > 0 {
+		log.Printf("[network] 网段 #%d 登记后归段 %d 条资产", id, changed)
 	}
 	return id, nil
 }
@@ -665,9 +674,11 @@ func (n *NetworkStore) SetAssetNetwork(assetID int64, segmentID, pivotID *int64)
 	// Normalize the hot projection in the same write:
 	//   - segment layer decides external/internal (boundary/DMZ count as external);
 	//   - a pivot with no explicit segment proves the target is internal.
+	// 显式给出的 segment_id 记为 agent 来源，自动归段之后也不会被改走。
 	res, err := n.db.Exec(`
 UPDATE assets SET
     segment_id = COALESCE($1::bigint, segment_id),
+    segment_source = CASE WHEN $1::bigint IS NOT NULL THEN 'agent' ELSE segment_source END,
     via_pivot_id = COALESCE($2::bigint, via_pivot_id),
     network_position = CASE
         WHEN $1::bigint IS NOT NULL THEN COALESCE((
@@ -690,6 +701,16 @@ WHERE id = $3`, seg, piv, assetID)
 	}
 	if nRow == 0 {
 		return fmt.Errorf("asset %d 不存在", assetID)
+	}
+	// 只给了 pivot、没有给网段：网段取该 pivot 的目标网段。
+	if seg == nil && piv != nil {
+		if _, err := n.db.Exec(`UPDATE assets a
+SET segment_id = p.target_segment_id, segment_source = 'agent'
+FROM pivots p
+WHERE a.id = $1 AND p.id = $2 AND p.target_segment_id IS NOT NULL AND a.segment_id IS NULL`,
+			assetID, piv); err != nil {
+			return err
+		}
 	}
 	return nil
 }

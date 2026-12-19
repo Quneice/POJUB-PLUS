@@ -91,6 +91,14 @@ func (s *Server) wireCredentialVault() {
 				break
 			}
 		}
+		// 内外网资产层级：启动时把存量资产按已登记网段归一次段。幂等的一条 SQL，
+		// 库里没有网段时直接返回。每次启动都跑，不设 flag——升级后新登记的网段
+		// 也要能覆盖早于它写入的资产。
+		if changed, err := pg.AutoAssignSegmentMembership(0); err != nil {
+			log.Printf("[network] 启动时的归段回填失败: %v", err)
+		} else if changed > 0 {
+			log.Printf("[network] 启动时的归段回填：%d 条资产", changed)
+		}
 		const flag = "credential_center_intel_backfill_v1"
 		if v, _, _ := pg.GetSetting(flag); v == "true" {
 			return

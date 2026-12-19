@@ -72,9 +72,16 @@ func (f *segEntryFixture) publicAddr(net string, last int) string {
 	return fmt.Sprintf("%s.%d", net, last)
 }
 
+// segment 登记一个归属于本测试任务的网段。
 func (f *segEntryFixture) segment(cidr, layer string, companyID *int64) NetworkSegment {
 	f.t.Helper()
-	id, err := f.n.UpsertSegment(SegmentReq{CIDR: cidr, Layer: layer, CompanyID: companyID, SourceTaskID: f.task.ID, Source: "agent"})
+	return f.segmentRaw(SegmentReq{CIDR: cidr, Layer: layer, CompanyID: companyID, SourceTaskID: f.task.ID, Source: "agent"})
+}
+
+// segmentRaw 登记一个网段，来源字段由调用方决定。
+func (f *segEntryFixture) segmentRaw(req SegmentReq) NetworkSegment {
+	f.t.Helper()
+	id, err := f.n.UpsertSegment(req)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -111,14 +118,41 @@ func (f *segEntryFixture) ipOfCompany(addr string, companyID int64) int64 {
 	return id
 }
 
-func (f *segEntryFixture) service(url string) int64 {
+// service 登记一个 HTTP 服务；给出 ip 时一并填入地址列。
+func (f *segEntryFixture) service(url string, ip ...string) int64 {
 	f.t.Helper()
-	id, err := f.as.UpsertHTTPService(UpsertHTTPServiceReq{URL: url})
+	req := UpsertHTTPServiceReq{URL: url}
+	if len(ip) > 0 {
+		req.IP = ip[0]
+	}
+	id, err := f.as.UpsertHTTPService(req)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.urls = append(f.urls, url)
+	if len(ip) > 0 {
+		f.hosts = append(f.hosts, ip[0])
+	}
 	return id
+}
+
+// ipTask 登记一个挂到本测试任务上的地址。
+func (f *segEntryFixture) ipTask(addr string) int64 {
+	f.t.Helper()
+	id, err := f.as.UpsertIP(UpsertIPReq{IP: addr, TaskID: f.task.ID})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.assetIDs = append(f.assetIDs, id)
+	return id
+}
+
+// forceCompany 直接给资产打上企业（模拟企业归属已经算好的行）。
+func (f *segEntryFixture) forceCompany(assetID, companyID int64) {
+	f.t.Helper()
+	if _, err := f.d.Exec(`UPDATE assets SET company_id=$2, company_source='explicit' WHERE id=$1`, assetID, companyID); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *segEntryFixture) company() int64 {

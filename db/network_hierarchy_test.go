@@ -194,12 +194,14 @@ func TestAssetZoneSQLMatchesGo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	privPlain := f.ip(fmt.Sprintf("10.%d.%d.6", octA, octB))
+	// 自动归段会把落在已登记网段内的地址收进网段，所以“无网段”的用例要取网段之外的地址。
+	octC := octB%200 + 1
+	privPlain := f.ip(fmt.Sprintf("10.%d.%d.6", octA, octC))
 	pubPlain := f.ip(f.publicAddr("198.51.100", octB))
-	privViaDomain := f.service(fmt.Sprintf("http://10.%d.%d.7:8080", octA, octB))
+	privViaDomain := f.service(fmt.Sprintf("http://10.%d.%d.7:8080", octA, octC))
 	svcHost := f.service(fmt.Sprintf("http://svc-%d.example.com:8080", f.stamp))
 	pubViaDomain := f.service(fmt.Sprintf("http://%s:8080", f.publicAddr("192.0.2", octA)))
-	f.hosts = append(f.hosts, fmt.Sprintf("10.%d.%d.7", octA, octB), f.publicAddr("192.0.2", octA), fmt.Sprintf("svc-%d.example.com", f.stamp))
+	f.hosts = append(f.hosts, fmt.Sprintf("10.%d.%d.7", octA, octC), f.publicAddr("192.0.2", octA), fmt.Sprintf("svc-%d.example.com", f.stamp))
 	root, err := f.as.UpsertRootDomain(UpsertRootDomainReq{Domain: fmt.Sprintf("zone-%d.test", f.stamp)})
 	if err != nil {
 		t.Fatal(err)

@@ -20,6 +20,16 @@ EXCEPTION WHEN others THEN
 END;
 $$ LANGUAGE plpgsql IMMUTABLE STRICT;
 
+-- 安全的 text→cidr 转换，用途同 try_inet。自动归段在每条资产写入的事务里跑，
+-- 语句本身不能因为某个网段的 cidr 是脏数据而报错（报错会让整个事务作废）。
+CREATE OR REPLACE FUNCTION try_cidr(value text) RETURNS cidr AS $$
+BEGIN
+    RETURN value::cidr;
+EXCEPTION WHEN others THEN
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql IMMUTABLE STRICT;
+
 -- =====================================================================
 -- A. 资产层：companies / assets / company_scope
 -- =====================================================================
