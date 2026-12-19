@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -56,38 +57,94 @@ func (t *ToolSet) ownerIntentPtr() *int64 {
 	return nil
 }
 
+// missingSegmentEntryWarning 是登记网段时没有给入口主机的提示。孤立网段在资产树和
+// 覆盖图里是顶层节点，看不出它经哪台主机可达。
+const missingSegmentEntryWarning = "未提供 entry_asset_id：该网段将孤立显示。若它是经某台已控主机（如双网卡主机）发现，请带 entry_asset_id 重新登记。"
+
+// taskCompanyID 返回任务唯一绑定的企业；没有绑定或绑定了多个时返回 nil。
+func (t *ToolSet) taskCompanyID() *int64 {
+	if t.as == nil || t.taskID <= 0 {
+		return nil
+	}
+	ids, err := t.as.DB().TaskCompanyIDs(t.taskID)
+	if err != nil || len(ids) != 1 {
+		return nil
+	}
+	return &ids[0]
+}
+
 func (t *ToolSet) registerNetworkSegment() actool.CoreTool {
 	return writeTool(
 		"register_network_segment",
-		"登记/更新一个网络分段（安全域）：CIDR + 名称 + 三层归属（internet/boundary/internal）+ 父段。用于把内网资产归入 DMZ、办公网、生产区、域控区等安全域；同一 company+cidr 幂等更新。",
+		"登记/更新一个网络分段（安全域）：CIDR + 名称 + 三层归属（internet/boundary/internal）+ 入口主机。入口主机 entry_asset_id 是“经它才发现本网段的已控主机”，资产树和覆盖图按“入口主机、网段、主机、网段”多级挂接。同一 company+cidr 幂等更新。",
 		obj(map[string]any{
-			"cidr":       str("网段 CIDR，如 10.10.20.0/24（必填）"),
-			"label":      str("安全域名称，如 DMZ / 办公网 / 生产区 / 域控区"),
-			"layer":      map[string]any{"type": "string", "enum": []string{"internet", "boundary", "internal"}, "description": "三层归属，默认 internal"},
-			"parent_id":  idp("父分段 id（可选，用于嵌套安全域）"),
-			"confidence": map[string]any{"type": "string", "enum": []string{"observed", "inferred"}, "description": "证据强度，默认 inferred"},
-			"evidence":   str("证据：扫描结果、路由表、跳板探测等"),
+			"cidr":           str("网段 CIDR，如 10.10.20.0/24（必填）"),
+			"label":          str("安全域名称，如 DMZ / 办公网 / 生产区 / 域控区"),
+			"layer":          map[string]any{"type": "string", "enum": []string{"internet", "boundary", "internal"}, "description": "三层归属，默认 internal"},
+			"entry_asset_id": idp("经哪台主机资产发现/可达本网段（通常是拿下的双网卡主机）：填它在上游网段的 IP 资产或入口服务资产的 id，不要填它在本网段内的地址。资产树和覆盖图会把本网段挂在该主机下；不填则孤立显示"),
+			"parent_id":      idp("安全域的包含关系提示（例如 10.0.0.0/8 包含 10.0.5.0/24），不参与层级展示；层级只认 entry_asset_id"),
+			"confidence":     map[string]any{"type": "string", "enum": []string{"observed", "inferred"}, "description": "证据强度，默认 inferred"},
+			"evidence":       str("证据：扫描结果、路由表、跳板探测等"),
 		}, "cidr"),
 		t.needNetwork("register_network_segment", func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				CIDR       string `json:"cidr"`
-				Label      string `json:"label"`
-				Layer      string `json:"layer"`
-				ParentID   *int64 `json:"parent_id"`
-				Confidence string `json:"confidence"`
-				Evidence   string `json:"evidence"`
+				CIDR         string `json:"cidr"`
+				Label        string `json:"label"`
+				Layer        string `json:"layer"`
+				ParentID     *int64 `json:"parent_id"`
+				EntryAssetID *int64 `json:"entry_asset_id"`
+				Confidence   string `json:"confidence"`
+				Evidence     string `json:"evidence"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("invalid input: " + err.Error()), nil
 			}
-			id, err := t.as.Network().UpsertSegment(db.SegmentReq{
-				CIDR: a.CIDR, Label: a.Label, Layer: a.Layer, ParentID: a.ParentID,
+			n := t.as.Network()
+			cidr := strings.TrimSpace(a.CIDR)
+			id, err := n.UpsertSegment(db.SegmentReq{
+				CIDR: cidr, Label: a.Label, Layer: a.Layer, ParentID: a.ParentID, CompanyID: t.taskCompanyID(),
 				SourceTaskID: t.taskID, Source: "agent", Confidence: a.Confidence, Evidence: a.Evidence,
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			return jsonResult(map[string]any{"id": id, "cidr": strings.TrimSpace(a.CIDR)})
+			out := map[string]any{"id": id, "cidr": cidr}
+			var warnings []string
+
+			if a.EntryAssetID != nil && *a.EntryAssetID > 0 {
+				// 网段行已经写进去了：入口没通过校验时报清楚“网段在，入口没写”，
+				// 并保留运营者手工设置的入口。
+				res, err := n.SetSegmentEntry(db.SegmentEntryInput{
+					SegmentID: id, EntryAssetID: a.EntryAssetID, Source: db.SegmentEntrySourceAgent,
+				})
+				switch {
+				case errors.Is(err, db.ErrSegmentEntryManual):
+					// 网段已更新，只是入口不动：这是告警不是失败，回报当前生效的入口。
+					warnings = append(warnings, fmt.Sprintf(
+						"入口未改：%v（当前入口资产 #%d）。如需改挂，请让运营者在资产页操作。", err, res.EntryAssetID))
+				case err != nil:
+					return actool.Errorf(fmt.Sprintf("网段已登记（id=%d），但入口主机未写入：%v", id, err)), nil
+				}
+				out["entry_asset_id"], out["entry_host_label"] = res.EntryAssetID, res.EntryLabel
+				if t.taskID > 0 {
+					if _, err := n.AddPath(db.PathReq{
+						TaskID: t.taskID, SrcKind: "asset", SrcID: res.EntryAssetID, DstKind: "segment", DstID: id,
+						Rel: "reaches", Confidence: a.Confidence, Evidence: a.Evidence, CreatedByPhase: t.worker,
+					}); err != nil {
+						warnings = append(warnings, "登记主机→网段路径失败: "+err.Error())
+					}
+				}
+			} else if seg, err := n.GetSegment(id); err == nil && seg != nil {
+				if pivots, perr := n.ListAllPivots("active"); perr == nil {
+					if entry, _ := n.EffectiveSegmentEntry(*seg, pivots); entry == 0 {
+						warnings = append(warnings, missingSegmentEntryWarning)
+					}
+				}
+			}
+			if len(warnings) > 0 {
+				out["warnings"] = warnings
+			}
+			return jsonResult(out)
 		}),
 	)
 }
@@ -157,6 +214,15 @@ func (t *ToolSet) registerPivot() actool.CoreTool {
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			// 目标网段还没有入口主机时，把跳板的入口写成网段的入口：资产树和覆盖图
+			// 据此把网段挂在入口主机下。运营者手工设置的入口不动，也不算错误。
+			if a.EntryAssetID != nil && *a.EntryAssetID > 0 && targetSegmentID != nil && *targetSegmentID > 0 {
+				if _, err := n.SetSegmentEntry(db.SegmentEntryInput{
+					SegmentID: *targetSegmentID, EntryAssetID: a.EntryAssetID, Source: db.SegmentEntrySourceAgent,
+				}); err != nil && !errors.Is(err, db.ErrSegmentEntryManual) {
+					warnings = append(warnings, "网段入口未写入: "+err.Error())
+				}
 			}
 			// Topology edges: entry asset → pivot, pivot → target segment. A failed
 			// edge must not undo a successfully created pivot.
@@ -340,7 +406,7 @@ func (t *ToolSet) upsertHostAccess() actool.CoreTool {
 func (t *ToolSet) listNetworkMap() actool.CoreTool {
 	return readTool(
 		"list_network_map",
-		"读取本任务的网络地图：已登记的安全域（segments）、跳板/隧道（pivots）、主机访问状态（accesses）和可达路径（paths）。规划/利用/横向/清理前先读它，复用已有资源。",
+		"读取本任务的网络地图：已登记的安全域（segments，含入口主机 entry_asset_id）、跳板/隧道（pivots）、主机访问状态（accesses）、可达路径（paths）、入口主机对照（entry_hosts）和还没挂接的孤立网段（orphans）。规划/利用/横向/清理前先读它，复用已有资源；orphans 非空且知道经哪台主机可达时，带 entry_asset_id 重新登记把网段挂上去。",
 		obj(map[string]any{
 			"include_closed": boolp("是否包含已关闭/失效的 pivot 和 access，默认 false"),
 			"segment_id":     idp("只看某个分段的成员（可选）"),
@@ -384,8 +450,49 @@ func (t *ToolSet) listNetworkMap() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("读取 paths 失败: " + err.Error()), nil
 			}
+			// 入口主机对照表，以及还没挂到任何主机上的孤立网段。
+			allPivots, err := n.ListAllPivots("active")
+			if err != nil {
+				return actool.Errorf("读取 pivots 失败: " + err.Error()), nil
+			}
+			var entryIDs, orphans []int64
+			seen := map[int64]bool{}
+			for _, seg := range segments {
+				entry, _ := n.EffectiveSegmentEntry(seg, allPivots)
+				if entry == 0 {
+					orphans = append(orphans, seg.ID)
+					continue
+				}
+				if !seen[entry] {
+					seen[entry] = true
+					entryIDs = append(entryIDs, entry)
+				}
+			}
+			entryHosts := []map[string]any{}
+			if len(entryIDs) > 0 {
+				assets, err := t.as.GetByIDs(entryIDs)
+				if err == nil {
+					for _, a := range assets {
+						if a == nil {
+							continue
+						}
+						label := a.IP
+						if label == "" {
+							label = a.Domain
+						}
+						if label == "" {
+							label = a.URL
+						}
+						entryHosts = append(entryHosts, map[string]any{"asset_id": a.ID, "label": label})
+					}
+				}
+			}
+			if orphans == nil {
+				orphans = []int64{}
+			}
 			return jsonResult(map[string]any{
 				"segments": segments, "pivots": pivots, "accesses": accesses, "paths": paths,
+				"entry_hosts": entryHosts, "orphans": orphans,
 			})
 		}),
 	)
@@ -442,10 +549,20 @@ func (t *ToolSet) linkNetworkPath() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			out := map[string]any{"id": id}
+			// “主机可达该网段”就是挂接关系：网段还没有入口主机时写上去。
+			if a.SrcKind == "asset" && a.DstKind == "segment" && a.Rel == "reaches" {
+				src := a.SrcID
+				if _, err := t.as.Network().SetSegmentEntry(db.SegmentEntryInput{
+					SegmentID: a.DstID, EntryAssetID: &src, Source: db.SegmentEntrySourceAgent,
+				}); err != nil && !errors.Is(err, db.ErrSegmentEntryManual) {
+					out["warnings"] = []string{"网段入口未写入: " + err.Error()}
+				}
+			}
 			if t.notify != nil {
 				t.notify()
 			}
-			return jsonResult(map[string]any{"id": id})
+			return jsonResult(out)
 		}),
 	)
 }

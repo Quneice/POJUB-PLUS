@@ -19,8 +19,9 @@ const (
 	SegmentEntrySourceManual = "manual"
 )
 
-// ErrSegmentEntryManual 表示入口由运营者手工设置，agent 的写入不覆盖。
-var ErrSegmentEntryManual = errors.New("segment entry is manual")
+// ErrSegmentEntryManual 表示入口由运营者手工设置，agent 的写入不覆盖。文案会
+// 原样回到 agent 面前，所以写成它看得懂的一句话。
+var ErrSegmentEntryManual = errors.New("该网段的入口由运营者手工设置，agent 不能覆盖")
 
 // SegmentEntryInput 是写入口的请求。EntryAssetID 为 nil 时：manual 清除入口，
 // agent 不动现有入口。

@@ -177,11 +177,17 @@ func (n *NetworkStore) ListSegments(companyID *int64, taskID int64) ([]NetworkSe
 	if taskID > 0 {
 		// A task's company_id scopes the segments it can inherit; source_task_id
 		// covers engagement-local discoveries with no company.
+		// 企业网段也按 task_scope 里已批准的 company 行可见：新模型下任务与企业
+		// 的关联在 task_scope（CreateTaskWithOptions 写入），tasks.company_id 只是
+		// 遗留列，单看它会漏掉同一企业后续任务应当复用的网段。
 		args = append(args, taskID)
 		p1 := len(args)
 		args = append(args, taskID)
 		p2 := len(args)
-		conds = append(conds, fmt.Sprintf("(source_task_id = $%d OR company_id = (SELECT company_id FROM tasks WHERE id = $%d))", p1, p2))
+		conds = append(conds, fmt.Sprintf(`(source_task_id = $%d
+   OR company_id IN (SELECT company_id FROM task_scope
+                     WHERE task_id = $%d AND kind = 'company' AND state = 'approved' AND company_id IS NOT NULL)
+   OR company_id = (SELECT company_id FROM tasks WHERE id = $%d))`, p1, p2, p2))
 	}
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
