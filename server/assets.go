@@ -447,6 +447,11 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// 内外网资产层级：给这一页补上“以它为入口的网段”（一条查询）。
+	if err := as.AttachEntryOfSegments(assets); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, 200, map[string]any{
 		"count":  len(assets),
 		"total":  total,

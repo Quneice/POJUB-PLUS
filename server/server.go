@@ -1314,6 +1314,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/assets", s.deleteAssets)
 	// 资产库树形视图 + 手动新增/编辑 + 人工标注 + 探活（15a/15b）
 	mux.HandleFunc("GET /api/assets/tree", s.assetTree)
+	mux.HandleFunc("GET /api/network/options", s.networkOptions)               // 内外网资产层级：筛选用
+	mux.HandleFunc("PATCH /api/network/segments/{id}", s.updateNetworkSegment) // 内外网资产层级：运营者改挂
 	mux.HandleFunc("GET /api/assets/probe", s.getAssetProbe)
 	mux.HandleFunc("POST /api/assets/probe", s.startAssetProbe)
 	mux.HandleFunc("POST /api/assets/manual", s.createManualAsset)
