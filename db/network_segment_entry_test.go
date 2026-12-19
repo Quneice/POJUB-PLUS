@@ -17,6 +17,7 @@ type segEntryFixture struct {
 	cs       *CompanyStore
 	n        *NetworkStore
 	task     *Task
+	stamp    int64
 	octA     int
 	octB     int
 	assetIDs []int64
@@ -32,7 +33,7 @@ func newSegEntryFixture(t *testing.T) *segEntryFixture {
 	t.Cleanup(func() { _ = d.Close() })
 	stamp := time.Now().UnixNano()
 	f := &segEntryFixture{
-		t: t, d: d, as: as, cs: cs, n: as.Network(),
+		t: t, d: d, as: as, cs: cs, n: as.Network(), stamp: stamp,
 		octA: int(stamp/100%200 + 1), octB: int(stamp%200 + 1),
 	}
 	task, err := d.CreateTask(fmt.Sprintf("seg-entry-%d", stamp), "goal", nil, 0, 0)

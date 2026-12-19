@@ -96,29 +96,7 @@ func (n *NetworkStore) currentEntry(seg *NetworkSegment) SegmentEntryResult {
 // （id 最小）active、带入口、目标为本网段的 pivot。source 为 manual、agent、
 // pivot，无入口时入口为 0、source 为空。非 active 的 pivot 即使传进来也不参与。
 func (n *NetworkStore) EffectiveSegmentEntry(seg NetworkSegment, pivots []Pivot) (int64, string) {
-	if seg.EntryAssetID != nil && *seg.EntryAssetID > 0 {
-		source := seg.EntrySource
-		if source == "" {
-			source = SegmentEntrySourceAgent
-		}
-		return *seg.EntryAssetID, source
-	}
-	var best *Pivot
-	for i := range pivots {
-		p := &pivots[i]
-		if p.Status != "active" || p.EntryAssetID == nil || *p.EntryAssetID <= 0 {
-			continue
-		}
-		match := (p.TargetSegmentID != nil && *p.TargetSegmentID == seg.ID) ||
-			(p.TargetCIDR != "" && p.TargetCIDR == seg.CIDR)
-		if match && (best == nil || p.ID < best.ID) {
-			best = p
-		}
-	}
-	if best == nil {
-		return 0, ""
-	}
-	return *best.EntryAssetID, "pivot"
+	return effectiveSegmentEntry(seg, pivots)
 }
 
 // entryAsset 是校验入口时需要的资产字段。IP 是资产的地址：ip 列优先；按 URL
