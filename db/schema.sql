@@ -2395,6 +2395,13 @@ CREATE INDEX IF NOT EXISTS idx_assets_segment ON assets(segment_id) WHERE segmen
 CREATE INDEX IF NOT EXISTS idx_assets_via_pivot ON assets(via_pivot_id) WHERE via_pivot_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_assets_network_position ON assets(network_position);
 
+-- 内外网资产层级（网段挂主机）：网段的入口主机 + 资产归属网段的来源。
+-- entry_asset_id 只是拓扑元数据，不代表授权（见 AGENTS.md §4）。
+ALTER TABLE network_segments ADD COLUMN IF NOT EXISTS entry_asset_id BIGINT REFERENCES assets(id) ON DELETE SET NULL;
+ALTER TABLE network_segments ADD COLUMN IF NOT EXISTS entry_source TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_network_segment_entry ON network_segments(entry_asset_id) WHERE entry_asset_id IS NOT NULL;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS segment_source TEXT NOT NULL DEFAULT '';
+
 -- 资产运营数据：凭据 / 访问路径 / 权限 / 据点 / 攻击时间线 / 情报。
 CREATE TABLE IF NOT EXISTS asset_credentials (
     id                 BIGSERIAL PRIMARY KEY,

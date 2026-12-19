@@ -35,6 +35,10 @@ type NetworkSegment struct {
 	Source       string `json:"source,omitempty"`
 	Confidence   string `json:"confidence"`
 	Evidence     string `json:"evidence,omitempty"`
+	// 入口主机：经它才发现/可达本网段的那台主机（资产 id）。层级据此把网段挂在主机下。
+	// entry_source 是 agent 或 manual；人工设置不被 agent 覆盖。
+	EntryAssetID *int64 `json:"entry_asset_id,omitempty"`
+	EntrySource  string `json:"entry_source,omitempty"`
 	CreatedAt    string `json:"created_at,omitempty"`
 	UpdatedAt    string `json:"updated_at,omitempty"`
 }
@@ -54,13 +58,15 @@ type SegmentReq struct {
 }
 
 const networkSegmentCols = `id, company_id, cidr, label, layer, parent_id, source_task_id,
-       source, confidence, evidence, CAST(created_at AS TEXT), CAST(updated_at AS TEXT)`
+       source, confidence, evidence, entry_asset_id, COALESCE(entry_source,''),
+       CAST(created_at AS TEXT), CAST(updated_at AS TEXT)`
 
 func scanNetworkSegment(sc interface{ Scan(...any) error }) (*NetworkSegment, error) {
 	var seg NetworkSegment
-	var companyID, parentID, sourceTaskID sql.NullInt64
+	var companyID, parentID, sourceTaskID, entryAssetID sql.NullInt64
 	if err := sc.Scan(&seg.ID, &companyID, &seg.CIDR, &seg.Label, &seg.Layer, &parentID, &sourceTaskID,
-		&seg.Source, &seg.Confidence, &seg.Evidence, &seg.CreatedAt, &seg.UpdatedAt); err != nil {
+		&seg.Source, &seg.Confidence, &seg.Evidence, &entryAssetID, &seg.EntrySource,
+		&seg.CreatedAt, &seg.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if companyID.Valid {
@@ -74,6 +80,10 @@ func scanNetworkSegment(sc interface{ Scan(...any) error }) (*NetworkSegment, er
 	if sourceTaskID.Valid {
 		v := sourceTaskID.Int64
 		seg.SourceTaskID = &v
+	}
+	if entryAssetID.Valid {
+		v := entryAssetID.Int64
+		seg.EntryAssetID = &v
 	}
 	return &seg, nil
 }
