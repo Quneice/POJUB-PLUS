@@ -1,0 +1,363 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* v0.13：锁定单一品牌主题（A 战情指挥台），不再加载 8 套 preset。 */
+
+/* v0.13 console shell（A · 战情指挥台） */
+@import "../styles/console.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --font-heading: var(--font-sans);
+  --font-sans: var(--font-sans);
+}
+
+/* Default theme styles (used when no data-theme-preset is set or when 'default' is selected).
+These serve as the fallback; there is no separate default.css file.
+
+v0.13 · 品牌锁定「战情指挥台 / Operations Deck」：
+石墨底 + 信号橙，light 为暖纸白；语义变量名保持不变，逐页换皮不动业务。
+*/
+:root {
+  --radius: 0.3125rem;
+  /* 顶部状态栏高度（StatusBar 与页面级 sticky 头部共用，改一处全生效） */
+  --statusbar-h: 2rem;
+  /* 控制台外壳尺寸（rail / 命令栏） */
+  --console-rail: 4.375rem;
+  --console-topbar: 3rem;
+  --card: #faf8f2;
+  --card-foreground: #171b1d;
+  --popover: #faf8f2;
+  --popover-foreground: #171b1d;
+  --primary: #844d14;
+  --primary-foreground: #fff8ee;
+  --secondary: #ece9e1;
+  --secondary-foreground: #24282a;
+  --muted: #e9e6de;
+  --muted-foreground: #5b605c;
+  --accent: #ece9e1;
+  --accent-foreground: #24282a;
+  --destructive: #9c392c;
+  --destructive-foreground: #fff6f4;
+  --success: #2f6346;
+  --success-foreground: #f6fbf7;
+  --warning: #755311;
+  --warning-foreground: #fffaf0;
+  --info: #385f72;
+  --info-foreground: #f4fbfd;
+  --border: #d9d5cb;
+  --input: #cfcac0;
+  --ring: #844d14;
+  --chart-1: #2f6346;
+  --chart-2: #385f72;
+  --chart-3: #755311;
+  --chart-4: #9c392c;
+  --chart-5: #6b6f69;
+  --sidebar: #e9e6de;
+  --sidebar-foreground: #171b1d;
+  --sidebar-primary: #844d14;
+  --sidebar-primary-foreground: #fff8ee;
+  --sidebar-accent: #e1ddd4;
+  --sidebar-accent-foreground: #24282a;
+  --sidebar-border: #d9d5cb;
+  --sidebar-ring: #844d14;
+
+  /* fonts */
+  --font-sans: var(--font-geist);
+  --font-mono: var(--font-geist-mono);
+  --background: #f0eee8;
+  --foreground: #171b1d;
+}
+
+.dark {
+  --background: #0a0d0f;
+  --foreground: #e9e5da;
+  --card: #11161a;
+  --card-foreground: #e9e5da;
+  --popover: #11161a;
+  --popover-foreground: #e9e5da;
+  --primary: #e0a03a;
+  --primary-foreground: #1a1206;
+  --secondary: #171d22;
+  --secondary-foreground: #e9e5da;
+  --muted: #171d22;
+  --muted-foreground: #a7a49a;
+  --accent: #171d22;
+  --accent-foreground: #e9e5da;
+  --destructive: #d86753;
+  --destructive-foreground: #1a0d0a;
+  --success: #72a98a;
+  --success-foreground: #08120c;
+  --warning: #d9a441;
+  --warning-foreground: #1c1305;
+  --info: #7fa8bd;
+  --info-foreground: #07131a;
+  --border: rgba(233, 229, 218, 0.1);
+  --input: rgba(233, 229, 218, 0.16);
+  --ring: #e0a03a;
+  --chart-1: #72a98a;
+  --chart-2: #7fa8bd;
+  --chart-3: #d9a441;
+  --chart-4: #d86753;
+  --chart-5: #828680;
+  --sidebar: #0d1114;
+  --sidebar-foreground: #e9e5da;
+  --sidebar-primary: #e0a03a;
+  --sidebar-primary-foreground: #1a1206;
+  --sidebar-accent: rgba(233, 229, 218, 0.05);
+  --sidebar-accent-foreground: #e9e5da;
+  --sidebar-border: rgba(233, 229, 218, 0.1);
+  --sidebar-ring: #e0a03a;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-sans), system-ui, sans-serif;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+
+@layer utilities {
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-2xs {
+    box-shadow: var(--shadow-2xs);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-xs {
+    box-shadow: var(--shadow-xs);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-sm {
+    box-shadow: var(--shadow-sm);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow {
+    box-shadow: var(--shadow);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-md {
+    box-shadow: var(--shadow-md);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-lg {
+    box-shadow: var(--shadow-lg);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-xl {
+    box-shadow: var(--shadow-xl);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-2xl {
+    box-shadow: var(--shadow-2xl);
+  }
+
+  html[data-font="inter"] body {
+    --font-sans: var(--font-inter);
+  }
+  html[data-font="notoSans"] body {
+    --font-sans: var(--font-noto-sans);
+  }
+  html[data-font="nunitoSans"] body {
+    --font-sans: var(--font-nunito-sans);
+  }
+  html[data-font="figtree"] body {
+    --font-sans: var(--font-figtree);
+  }
+  html[data-font="roboto"] body {
+    --font-sans: var(--font-roboto);
+  }
+  html[data-font="geist"] body {
+    --font-sans: var(--font-geist);
+  }
+  html[data-font="raleway"] body {
+    --font-sans: var(--font-raleway);
+  }
+  html[data-font="dmSans"] body {
+    --font-sans: var(--font-dm-sans);
+  }
+  html[data-font="publicSans"] body {
+    --font-sans: var(--font-public-sans);
+  }
+  html[data-font="outfit"] body {
+    --font-sans: var(--font-outfit);
+  }
+  html[data-font="geistMono"] body {
+    --font-sans: var(--font-geist-mono);
+  }
+  html[data-font="geistPixelSquare"] body {
+    --font-sans: var(--font-geist-pixel-square);
+  }
+  html[data-font="jetBrainsMono"] body {
+    --font-sans: var(--font-jetbrains-mono);
+  }
+  html[data-font="notoSerif"] body {
+    --font-sans: var(--font-noto-serif);
+  }
+  html[data-font="robotoSlab"] body {
+    --font-sans: var(--font-roboto-slab);
+  }
+  html[data-font="merriweather"] body {
+    --font-sans: var(--font-merriweather);
+  }
+  html[data-font="lora"] body {
+    --font-sans: var(--font-lora);
+  }
+  html[data-font="playfairDisplay"] body {
+    --font-sans: var(--font-playfair-display);
+  }
+}
+
+html {
+  overscroll-behavior: none;
+}
+
+.disable-transitions * {
+  transition: none !important;
+}
+
+[data-print-root] {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: Letter;
+    margin: 0;
+  }
+
+  html,
+  body {
+    width: 8.5in !important;
+    height: 11in !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+  }
+
+  body > *:not([data-print-root]) {
+    display: none !important;
+  }
+
+  [data-print-root] {
+    display: block !important;
+    width: 8.5in !important;
+    height: 11in !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    background: white !important;
+  }
+
+  [data-print-root] [data-print-paper] {
+    width: 8.5in !important;
+    height: 11in !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+  }
+
+  [data-print-root] [data-print-paper],
+  [data-print-root] [data-print-paper] * {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+
+/* ── 界面偏好：缩放 / 圆角 / 动效（旧偏好兼容；theme-boot 已固定为品牌值） ── */
+:root[data-ui-scale="90"] {
+  font-size: 90%;
+}
+:root[data-ui-scale="100"] {
+  font-size: 100%;
+}
+:root[data-ui-scale="110"] {
+  font-size: 110%;
+}
+:root[data-ui-scale="120"] {
+  font-size: 120%;
+}
+
+/* auto = 跟随主题预设自带的 --radius；显式选择时覆盖。 */
+:root[data-radius="sharp"] {
+  --radius: 0rem;
+}
+:root[data-radius="small"] {
+  --radius: 0.375rem;
+}
+:root[data-radius="medium"] {
+  --radius: 0.625rem;
+}
+:root[data-radius="large"] {
+  --radius: 0.875rem;
+}
+
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* 「跟随系统」也要真正跟随 prefers-reduced-motion；reduced 是显式强制减弱。 */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-motion="auto"] *,
+  :root[data-motion="auto"] *::before,
+  :root[data-motion="auto"] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

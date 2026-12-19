@@ -1,0 +1,461 @@
+---
+name: symmetric-cipher-attacks
+description: >-
+  对称密码攻击手册。适用于利用分组密码模式弱点（CBC padding oracle、ECB 剪切粘贴、
+  比特翻转）、流密码密钥重用或中间人攻击时。
+---
+
+# SKILL：对称密码攻击 — 专家密码分析手册
+
+> **AI 加载指令**：在 CTF 和授权测试中攻击对称加密的专家级技术。涵盖 CBC padding oracle、CBC 比特翻转、ECB 检测与利用、流密码密钥重用、LFSR/LCG 状态恢复、RC4 偏差以及中间人攻击。基础模型经常混淆 ECB 与 CBC 的攻击策略，或无法正确设置 ECB 逐字节解密。
+
+## 0. 相关路由
+
+- [rsa-attack-techniques](../rsa-attack-techniques/SKILL.md) — 当对称密钥受 RSA 保护时
+- [hash-attack-techniques](../hash-attack-techniques/SKILL.md) — 当涉及 HMAC 或基于哈希的认证时
+- [lattice-crypto-attacks](../lattice-crypto-attacks/SKILL.md) — 通过格方法进行 LCG/LFSR 状态恢复
+
+### 高级参考
+
+当你需要以下内容时，也可加载 [BLOCK_CIPHER_ATTACKS.md](./BLOCK_CIPHER_ATTACKS.md)：
+- 附带完整 Python 实现的详细攻击脚本
+- 分步的 ECB 逐字节攻击演练
+- PadBuster 用法与自定义 padding oracle 脚本
+- LCG/LFSR 恢复实现
+
+### 快速攻击选择
+
+| 可观察行为 | 可能的弱点 | 攻击 |
+|---|---|---|
+| 相同明文 → 相同密文（按分组对齐） | ECB 模式 | 剪切粘贴 / 逐字节攻击 |
+| 填充错误可区分 | CBC padding oracle | 无需密钥即可解密 |
+| 可修改密文并影响下一分组 | CBC 模式，无完整性校验 | 比特翻转 |
+| 密钥在 XOR/流密码中重用 | 两次一密（Two-time pad） | 将密文相互 XOR |
+| PRNG 输出可预测 | LCG 或 LFSR | 状态恢复 |
+| 使用双重加密 | 类 2DES | 中间人攻击 |
+
+---
+
+## 1. PADDING ORACLE 攻击（CBC 模式）
+
+### 1.1 原理
+
+CBC 解密：`P_i = D_K(C_i) ⊕ C_{i-1}`
+
+如果服务器会泄露填充是否有效（PKCS#7），我们就可以通过操纵前一个密文分组来解密任意分组。
+
+### 1.2 攻击步骤
+
+```
+Target: decrypt block C_i (with unknown plaintext P_i)
+
+For byte position b = 15 down to 0 (last byte first):
+  padding_value = 16 - b
+  
+  For guess = 0x00 to 0xFF:
+    Construct modified C'_{i-1}:
+      - Bytes 0..b-1: original C_{i-1} bytes
+      - Byte b: guess
+      - Bytes b+1..15: calculated to produce correct padding
+    
+    Send (C'_{i-1} || C_i) to oracle
+    
+    If oracle says "valid padding":
+      intermediate_byte[b] = guess ⊕ padding_value
+      plaintext_byte[b] = intermediate_byte[b] ⊕ original_C_{i-1}[b]
+```
+
+### 1.3 Python 实现
+
+```python
+def padding_oracle_attack(ciphertext, block_size, oracle):
+    """
+    oracle(ct) returns True if padding is valid, False otherwise.
+    ciphertext includes IV as first block.
+    """
+    blocks = [ciphertext[i:i+block_size] for i in range(0, len(ciphertext), block_size)]
+    plaintext = b""
+
+    for block_idx in range(1, len(blocks)):
+        prev_block = bytearray(blocks[block_idx - 1])
+        curr_block = blocks[block_idx]
+        intermediate = [0] * block_size
+        decrypted = [0] * block_size
+
+        for byte_pos in range(block_size - 1, -1, -1):
+            padding_val = block_size - byte_pos
+
+            for guess in range(256):
+                modified = bytearray(block_size)
+                modified[byte_pos] = guess
+
+                for j in range(byte_pos + 1, block_size):
+                    modified[j] = intermediate[j] ^ padding_val
+
+                test_ct = bytes(modified) + curr_block
+                if oracle(test_ct):
+                    if byte_pos == block_size - 1:
+                        # Verify it's not a false positive (padding 0x02 0x02)
+                        check = bytearray(modified)
+                        check[byte_pos - 1] ^= 1
+                        if not oracle(bytes(check) + curr_block):
+                            continue
+
+                    intermediate[byte_pos] = guess ^ padding_val
+                    decrypted[byte_pos] = intermediate[byte_pos] ^ prev_block[byte_pos]
+                    break
+
+        plaintext += bytes(decrypted)
+
+    return plaintext
+```
+
+### 1.4 工具
+
+```bash
+# PadBuster
+padbuster http://target/decrypt?ct= CIPHERTEXT_HEX 16 -encoding 0
+padbuster http://target/decrypt?ct= CIPHERTEXT_HEX 16 -encoding 0 -plaintext "admin=true"
+```
+
+---
+
+## 2. CBC 比特翻转
+
+### 2.1 概念
+
+翻转 C_{i-1} 中位置 j 的比特，会翻转 P_i 中位置 j 的同一比特（并破坏整个 P_{i-1}）。
+
+```
+Original:  P_i[j] = D_K(C_i)[j] ⊕ C_{i-1}[j]
+Modified:  P'_i[j] = D_K(C_i)[j] ⊕ C'_{i-1}[j]
+                    = P_i[j] ⊕ (C_{i-1}[j] ⊕ C'_{i-1}[j])
+```
+
+### 2.2 实战示例
+
+```python
+def cbc_bitflip(ciphertext, block_size, target_byte_pos, old_value, new_value):
+    """
+    Flip byte in plaintext block N+1 by modifying ciphertext block N.
+    target_byte_pos: absolute position in plaintext (0-indexed)
+    """
+    ct = bytearray(ciphertext)
+    block_num = target_byte_pos // block_size
+    byte_in_block = target_byte_pos % block_size
+
+    # Modify previous block (block_num - 1) to flip target byte
+    modify_pos = (block_num - 1) * block_size + byte_in_block
+
+    # XOR to cancel old value and set new value
+    ct[modify_pos] ^= old_value ^ new_value
+    return bytes(ct)
+
+# Example: flip "admin=0" to "admin=1"
+# If "admin=0" is at byte position 22 (block 1, byte 6):
+modified_ct = cbc_bitflip(ciphertext, 16, 22, ord('0'), ord('1'))
+```
+
+---
+
+## 3. ECB 模式攻击
+
+### 3.1 检测
+
+```python
+def detect_ecb(ciphertext, block_size=16):
+    """ECB produces identical blocks for identical plaintext blocks."""
+    blocks = [ciphertext[i:i+block_size] for i in range(0, len(ciphertext), block_size)]
+    return len(blocks) != len(set(blocks))
+
+# Force detection: send repeated plaintext
+test_input = b"A" * 48  # at least 3 blocks of identical data
+# If response has repeated blocks → ECB
+```
+
+### 3.2 ECB 剪切粘贴攻击
+
+重新排列密文分组的顺序，以构造新的合法明文。
+
+```
+Original blocks:
+  Block 0: "email=foo@bar.c"
+  Block 1: "om&role=user&uid"
+  Block 2: "=10\x0d\x0d\x0d..."
+
+Attack: craft input so "admin" + padding lands in its own block,
+then swap it in place of "user" block.
+
+Step 1: Send email that aligns "admin" + PKCS7 to a block:
+  email = "foo@bar.coadmin\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b"
+  → Block 1 encrypts "admin\x0b\x0b..."  (save this block)
+
+Step 2: Send email that puts "role=" at end of block:
+  email = "foo@bar.co"
+  → Block 2 = "=user&uid=10..."  (but we replace this)
+
+Step 3: Replace last block with saved "admin\x0b..." block
+```
+
+### 3.3 ECB 逐字节解密
+
+逐个字节地解密未知的追加 secret。
+
+```python
+def ecb_byte_at_a_time(encrypt_oracle, block_size=16):
+    """
+    encrypt_oracle(input_bytes) = AES_ECB(input || unknown_secret)
+    Returns the unknown_secret.
+    """
+    secret = b""
+    secret_len = len(encrypt_oracle(b"")) 
+
+    for i in range(secret_len):
+        block_num = i // block_size
+        pad_len = block_size - 1 - (i % block_size)
+        padding = b"A" * pad_len
+
+        # Build lookup table
+        target_ct = encrypt_oracle(padding)
+        target_block = target_ct[block_num * block_size:(block_num + 1) * block_size]
+
+        for byte_val in range(256):
+            test_input = padding + secret + bytes([byte_val])
+            test_ct = encrypt_oracle(test_input)
+            test_block = test_ct[block_num * block_size:(block_num + 1) * block_size]
+
+            if test_block == target_block:
+                secret += bytes([byte_val])
+                break
+
+    return secret
+```
+
+---
+
+## 4. 流密码攻击
+
+### 4.1 已知明文 / 密钥重用（两次一密）
+
+```python
+def two_time_pad(c1, c2, known_crib=None):
+    """
+    c1 = m1 ⊕ K, c2 = m2 ⊕ K (same key K)
+    c1 ⊕ c2 = m1 ⊕ m2 (key cancels)
+    """
+    xored = bytes(a ^ b for a, b in zip(c1, c2))
+
+    if known_crib:
+        results = []
+        for offset in range(len(xored) - len(known_crib) + 1):
+            candidate = bytes(
+                xored[offset + i] ^ known_crib[i] for i in range(len(known_crib))
+            )
+            if all(0x20 <= b <= 0x7e for b in candidate):
+                results.append((offset, candidate))
+        return results
+    return xored
+```
+
+### 4.2 单字节 XOR 暴力破解
+
+```python
+def single_byte_xor_crack(ciphertext):
+    """Brute force single-byte XOR key using frequency analysis."""
+    english_freq = {
+        'e': 12.7, 't': 9.1, 'a': 8.2, 'o': 7.5, 'i': 7.0,
+        'n': 6.7, 's': 6.3, 'h': 6.1, 'r': 6.0, 'd': 4.3,
+    }
+    best_score, best_key, best_plaintext = 0, 0, b""
+
+    for key in range(256):
+        plaintext = bytes(b ^ key for b in ciphertext)
+        score = sum(
+            english_freq.get(chr(b).lower(), 0)
+            for b in plaintext if 0x20 <= b <= 0x7e
+        )
+        if score > best_score:
+            best_score = score
+            best_key = key
+            best_plaintext = plaintext
+
+    return best_key, best_plaintext
+```
+
+### 4.3 重复密钥 XOR（类 Kasiski）
+
+```python
+def repeating_xor_crack(ciphertext, max_keylen=40):
+    """Crack repeating-key XOR using Hamming distance for key length."""
+    def hamming(a, b):
+        return sum(bin(x ^ y).count('1') for x, y in zip(a, b))
+
+    # Find key length
+    scores = []
+    for kl in range(2, max_keylen + 1):
+        blocks = [ciphertext[i:i+kl] for i in range(0, len(ciphertext) - kl, kl)]
+        if len(blocks) < 4:
+            continue
+        dist = sum(hamming(blocks[i], blocks[i+1]) for i in range(min(3, len(blocks)-1)))
+        normalized = dist / (min(3, len(blocks)-1) * kl)
+        scores.append((normalized, kl))
+
+    best_keylen = sorted(scores)[0][1]
+
+    # Crack each position with single-byte XOR
+    key = b""
+    for i in range(best_keylen):
+        column = bytes(ciphertext[j] for j in range(i, len(ciphertext), best_keylen))
+        k, _ = single_byte_xor_crack(column)
+        key += bytes([k])
+
+    return key
+```
+
+### 4.4 LFSR 状态恢复（Berlekamp-Massey）
+
+```python
+def berlekamp_massey_gf2(output_bits):
+    """Recover LFSR feedback polynomial from output sequence over GF(2)."""
+    n = len(output_bits)
+    C = [0] * (n + 1)
+    B = [0] * (n + 1)
+    C[0] = B[0] = 1
+    L = 0
+    m = 1
+    b = 1
+
+    for N in range(n):
+        d = output_bits[N]
+        for i in range(1, L + 1):
+            d ^= C[i] & output_bits[N - i]
+
+        if d == 0:
+            m += 1
+        elif 2 * L <= N:
+            T = C[:]
+            for i in range(m, n + 1):
+                C[i] ^= B[i - m]
+            L = N + 1 - L
+            B = T
+            b = d
+            m = 1
+        else:
+            for i in range(m, n + 1):
+                C[i] ^= B[i - m]
+            m += 1
+
+    return C[:L + 1], L
+```
+
+### 4.5 RC4 偏差
+
+| 偏差 | 描述 | 利用方式 |
+|---|---|---|
+| 首字节偏差 | P(K[0] = 0) ≈ 2/256（为正常值的两倍） | 对前几个字节进行统计明文恢复 |
+| Fluhrer-Mantin-Shamir | 带 IV 的弱密钥编排 | WEP 攻击（历史） |
+| NOMORE 攻击 | 密钥流中的长期偏差 | TLS/RC4 明文恢复（2^24-2^26 个密文） |
+| 不变性弱点 | 贯穿整个密钥流的密钥相关偏差 | 针对大量加密的统计攻击 |
+
+---
+
+## 5. 中间人攻击
+
+### 5.1 双重加密攻击
+
+```
+Double encryption: C = E_K2(E_K1(P))
+Brute force: 2^(2n) expected
+MITM:        2^(n+1) + storage for 2^n entries
+
+Attack:
+1. Encrypt P with all possible K1 → store (E_K1(P), K1) in table
+2. Decrypt C with all possible K2 → check if D_K2(C) matches any entry
+3. Match found → (K1, K2) recovered
+```
+
+```python
+from itertools import product
+
+def meet_in_the_middle(encrypt, decrypt, plaintext, ciphertext, keyspace_bits):
+    """MITM attack on double encryption."""
+    # Phase 1: build encryption table
+    enc_table = {}
+    for k1 in range(2**keyspace_bits):
+        intermediate = encrypt(plaintext, k1)
+        enc_table[intermediate] = k1
+
+    # Phase 2: decrypt and look up
+    for k2 in range(2**keyspace_bits):
+        intermediate = decrypt(ciphertext, k2)
+        if intermediate in enc_table:
+            k1 = enc_table[intermediate]
+            return k1, k2
+
+    return None
+```
+
+---
+
+## 6. 决策树
+
+```
+Symmetric cipher challenge — what can you observe?
+│
+├─ Can you detect the mode?
+│  ├─ Repeated input → repeated output blocks?
+│  │  └─ Yes → ECB mode
+│  │     ├─ Can control prefix → byte-at-a-time decryption
+│  │     ├─ Can reorder blocks → cut-and-paste
+│  │     └─ Can detect block boundaries → block alignment oracle
+│  │
+│  ├─ Error message differs for bad padding?
+│  │  └─ Yes → Padding oracle (CBC)
+│  │     └─ PadBuster or custom script
+│  │
+│  └─ Can modify ciphertext and observe effect?
+│     └─ Next-block plaintext changes → CBC bit flipping
+│
+├─ Stream cipher or XOR?
+│  ├─ Key reused on different messages?
+│  │  └─ XOR ciphertexts → crib drag
+│  │
+│  ├─ Known plaintext-ciphertext pair?
+│  │  └─ Recover keystream directly
+│  │
+│  ├─ Single-byte XOR key?
+│  │  └─ Brute force 256 keys with frequency analysis
+│  │
+│  ├─ Repeating-key XOR?
+│  │  └─ Hamming distance → key length → per-position crack
+│  │
+│  └─ LFSR-based?
+│     └─ Berlekamp-Massey for state/polynomial recovery
+│
+├─ PRNG-based cipher?
+│  ├─ LCG → truncated output lattice attack
+│  ├─ Mersenne Twister → 624 outputs → full state recovery
+│  └─ Custom PRNG → analyze period and state size
+│
+├─ Double / triple encryption?
+│  └─ Meet-in-the-middle
+│
+└─ RC4 specifically?
+   ├─ Single encryption → initial byte bias
+   ├─ Many encryptions same key → statistical attack
+   └─ IV prepended to key → FMS attack (WEP-like)
+```
+
+---
+
+## 7. 工具
+
+| 工具 | 用途 |
+|---|---|
+| **PadBuster** | 自动化 padding oracle 利用 |
+| **xortool** | 重复密钥 XOR 分析（密钥长度检测 + 破解） |
+| **CyberChef** | 快速 XOR、编码与分组密码操作 |
+| **SageMath** | LFSR/LCG 分析、基于格的恢复 |
+| **pycryptodome** | 用于测试的 AES/DES 实现 |
+| **hashcat** | 暴力破解对称密钥（GPU 加速） |
+| **自定义 Python** | 上述所有攻击均可用纯 Python 实现 |
