@@ -3,6 +3,7 @@ package db
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,22 @@ type AssetTreeNode struct {
 	High     int `json:"high,omitempty"`
 	Medium   int `json:"medium,omitempty"`
 	Low      int `json:"low,omitempty"`
+
+	// 内外网资产层级（设计文档 §5、§7）。网段节点：Key 为 "s:<网段 id>"、Kind 为
+	// segment、没有 AssetID，挂在它的入口主机（归一后的 ip 资产）之下；成员资产
+	// 改挂到网段节点下。Depth 是附属层级：无入口为 0，入口主机不在任何网段时为 1。
+	SegmentID         int64    `json:"segment_id,omitempty"`
+	SegmentCIDR       string   `json:"segment_cidr,omitempty"`
+	SegmentLabel      string   `json:"segment_label,omitempty"`
+	SegmentLayer      string   `json:"segment_layer,omitempty"`
+	Zone              string   `json:"zone,omitempty"`
+	NetworkPosition   string   `json:"network_position,omitempty"`
+	ViaPivotID        int64    `json:"via_pivot_id,omitempty"`
+	EntryAssetID      int64    `json:"entry_asset_id,omitempty"`
+	EntrySource       string   `json:"entry_source,omitempty"`
+	PivotKinds        []string `json:"pivot_kinds,omitempty"`
+	Depth             int      `json:"depth,omitempty"`
+	EntrySegmentCount int      `json:"entry_segment_count,omitempty"`
 }
 
 type AssetTree struct {
@@ -65,22 +82,43 @@ type assetTreeMeta struct {
 	openPorts    string
 	boundDomains string
 	params       string
+	// 内外网资产层级
+	segmentID       int64
+	networkPosition string
+	viaPivotID      int64
+	segLabel        string
+	segLayer        string
+	segCIDR         string
+}
+
+// address 返回资产承载的地址：ip 列，没有则取 domain 列里的 IP 字面量。
+func (a *assetRow) address() string {
+	if a.ip != "" {
+		return a.ip
+	}
+	if net.ParseIP(a.domain) != nil {
+		return a.domain
+	}
+	return ""
 }
 
 // BuildAssetTree loads the library once, then prunes to the filtered subtrees.
 // dsl/type empty means the whole library.
 func (d *DB) BuildAssetTree(dsl, typ string) (*AssetTree, error) {
-	rows, err := d.Query(`SELECT id, type, COALESCE(company_id,0),
-       COALESCE(domain,''), COALESCE(root_domain,''), COALESCE(ip,''),
-       COALESCE(url,''), COALESCE(port,0), COALESCE(service_type,''),
-       COALESCE(app_name,''),
-       COALESCE(asset_status,''), last_seen::text, COALESCE(source_type,''),
-       COALESCE(icp,''), COALESCE(c_segment::text,''), COALESCE(record_type,''),
-       COALESCE(array_to_json(record_value)::text,'[]'), COALESCE(status_code,0), COALESCE(page_title,''),
-       COALESCE(array_to_json(technologies)::text,'[]'), COALESCE(bundle_id,''), COALESCE(app_icp,''),
-       COALESCE(array_to_json(open_ports)::text,'[]'), COALESCE(array_to_json(bound_domains)::text,'[]'),
-       COALESCE(array_to_json(params)::text,'[]')
-FROM assets`)
+	rows, err := d.Query(`SELECT a.id, a.type, COALESCE(a.company_id,0),
+       COALESCE(a.domain,''), COALESCE(a.root_domain,''), COALESCE(a.ip,''),
+       COALESCE(a.url,''), COALESCE(a.port,0), COALESCE(a.service_type,''),
+       COALESCE(a.app_name,''),
+       COALESCE(a.asset_status,''), a.last_seen::text, COALESCE(a.source_type,''),
+       COALESCE(a.icp,''), COALESCE(a.c_segment::text,''), COALESCE(a.record_type,''),
+       COALESCE(array_to_json(a.record_value)::text,'[]'), COALESCE(a.status_code,0), COALESCE(a.page_title,''),
+       COALESCE(array_to_json(a.technologies)::text,'[]'), COALESCE(a.bundle_id,''), COALESCE(a.app_icp,''),
+       COALESCE(array_to_json(a.open_ports)::text,'[]'), COALESCE(array_to_json(a.bound_domains)::text,'[]'),
+       COALESCE(array_to_json(a.params)::text,'[]'),
+       COALESCE(a.segment_id,0), COALESCE(a.network_position,'unknown'), COALESCE(a.via_pivot_id,0),
+       COALESCE(seg.label,''), COALESCE(seg.layer,''), COALESCE(seg.cidr,'')
+FROM assets a
+LEFT JOIN network_segments seg ON seg.id = a.segment_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +135,9 @@ FROM assets`)
 			&meta.icp, &meta.cSegment, &meta.recordType,
 			&meta.recordValue, &meta.statusCode, &meta.pageTitle,
 			&meta.technologies, &meta.bundleID, &meta.appICP,
-			&meta.openPorts, &meta.boundDomains, &meta.params); err != nil {
+			&meta.openPorts, &meta.boundDomains, &meta.params,
+			&meta.segmentID, &meta.networkPosition, &meta.viaPivotID,
+			&meta.segLabel, &meta.segLayer, &meta.segCIDR); err != nil {
 			return nil, err
 		}
 		byID[a.id] = a
@@ -108,6 +148,12 @@ FROM assets`)
 	}
 
 	nodes, parentOf := assembleAssetLibraryNodes(byID)
+	// 网段层：网段挂在入口主机下，成员资产改挂到网段下。必须在企业节点之前，
+	// 这样有入口的网段跟入口主机走，没有入口的才落到企业节点上。
+	segNodes, entryCount, err := d.attachSegmentNodes(nodes, parentOf, byID, metaByID)
+	if err != nil {
+		return nil, err
+	}
 	if err := d.attachCompanyNodes(nodes, parentOf); err != nil {
 		return nil, err
 	}
@@ -203,6 +249,18 @@ FROM assets`)
 			continue
 		}
 		svc, ep := walk(key)
+		if sn := segNodes[key]; sn != nil {
+			// 合成的网段节点：没有 asset_id，只作为入口主机的下挂分组。
+			// Parent 取最终的 parentOf：没有入口的网段是在 attachCompanyNodes
+			// 里才挂到企业节点上的，节点里缓存的父节点可能还是空的。
+			if p, ok := parentOf[key]; ok {
+				sn.Parent = p
+			}
+			sn.Services, sn.Endpoints = svc, ep
+			applyAssetFindingStats(sn, findingStats[key])
+			out = append(out, *sn)
+			continue
+		}
 		node := AssetTreeNode{
 			Key: key, Parent: parentOf[key], Kind: n.Kind, Label: n.Label,
 			AssetID: n.AssetID, CompanyID: n.CompanyID,
@@ -215,12 +273,199 @@ FROM assets`)
 			node.LastSeen = meta.lastSeen
 			node.SourceType = meta.sourceType
 			node.Summary = assetTreeSummary(&node, byID[n.AssetID], meta)
+			node.SegmentID = meta.segmentID
+			node.SegmentLabel = meta.segLabel
+			node.SegmentLayer = meta.segLayer
+			node.NetworkPosition = meta.networkPosition
+			node.ViaPivotID = meta.viaPivotID
+			node.Zone, _ = AssetZone(ZoneInput{
+				Kind: n.Kind, IP: byID[n.AssetID].address(), SegmentLayer: meta.segLayer, ViaPivot: meta.viaPivotID > 0,
+			})
+			node.EntrySegmentCount = entryCount[n.AssetID]
 		}
 		out = append(out, node)
 	}
 	sortAssetTreeNodes(out)
 	return &AssetTree{Nodes: out, Matched: matched, Total: len(byID)}, nil
 }
+
+// attachSegmentNodes 是资产树的网段层。每个网段一个节点（key "s:<id>"、kind
+// segment），父节点按 ResolveSegmentLinks 解析出的入口主机（归一后的 ip 资产）；
+// 入口主机资产不在树里时没有父节点，随后由 attachCompanyNodes 挂到企业节点上。
+// 然后把网段的成员里当前是顶层的资产（ip、root_domain、app）改挂到网段节点下，
+// service 和 endpoint 的「IP、服务、接口」层级不动。
+//
+// 返回网段节点，以及每台主机作为入口下挂的网段数。层级用全库的网段和全库的
+// 活跃 pivot，不按任务过滤：同一靶场重复测试时，内网里的入口主机往往是上一次
+// 任务登记的资产。
+func (d *DB) attachSegmentNodes(
+	nodes map[string]*FindingAssetNode,
+	parentOf map[string]string,
+	byID map[int64]*assetRow,
+	metaByID map[int64]assetTreeMeta,
+) (map[string]*AssetTreeNode, map[int64]int, error) {
+	n := d.Assets().Network()
+	segs, err := n.ListSegments(nil, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	pivots, err := n.ListAllPivots("active")
+	if err != nil {
+		return nil, nil, err
+	}
+
+	ipByAddr := map[string]int64{}
+	for id, a := range byID {
+		if a.kind == "ip" && a.ip != "" {
+			ipByAddr[a.ip] = id
+		}
+	}
+	hostOf := func(entry int64) (int64, bool) {
+		a, ok := byID[entry]
+		if !ok {
+			return 0, false
+		}
+		host := entry
+		if (a.kind == "service" || a.kind == "endpoint") && a.address() != "" {
+			if ipID, ok := ipByAddr[a.address()]; ok {
+				host = ipID
+			}
+		}
+		return host, true
+	}
+	segmentOf := func(host int64) int64 { return metaByID[host].segmentID }
+	links, _ := ResolveSegmentLinks(segs, pivots, hostOf, segmentOf)
+
+	pivotKinds := map[int64][]string{}
+	pivotDesc := map[int64]string{}
+	for _, p := range pivots {
+		if p.EntryAssetID == nil || *p.EntryAssetID <= 0 {
+			continue
+		}
+		for _, seg := range segs {
+			match := (p.TargetSegmentID != nil && *p.TargetSegmentID == seg.ID) ||
+				(p.TargetSegmentID == nil && p.TargetCIDR != "" && p.TargetCIDR == seg.CIDR)
+			if !match {
+				continue
+			}
+			if !containsString(pivotKinds[seg.ID], p.Kind) {
+				pivotKinds[seg.ID] = append(pivotKinds[seg.ID], p.Kind)
+			}
+			if pivotDesc[seg.ID] == "" {
+				pivotDesc[seg.ID] = p.Kind + " 隧道"
+				if p.ProxyURL != "" {
+					pivotDesc[seg.ID] += " " + p.ProxyURL
+				} else if p.RemoteHost != "" {
+					pivotDesc[seg.ID] += " " + p.RemoteHost
+				}
+			}
+		}
+	}
+
+	out := map[string]*AssetTreeNode{}
+	entryCount := map[int64]int{}
+	for _, seg := range segs {
+		key := segmentKey(seg.ID)
+		link := links[seg.ID]
+		fn := &FindingAssetNode{
+			Key: key, Kind: "segment", Label: networkNodeLabel(seg.Label, seg.CIDR, seg.Layer),
+			CompanyID: segCompanyID(seg),
+		}
+		if link.HostAssetID > 0 {
+			entryCount[link.HostAssetID]++
+			if _, ok := nodes[assetKey(link.HostAssetID)]; ok {
+				fn.Parent = assetKey(link.HostAssetID)
+			}
+		}
+		nodes[key] = fn
+		if fn.Parent != "" {
+			parentOf[key] = fn.Parent
+		}
+
+		node := &AssetTreeNode{
+			Key: key, Parent: fn.Parent, Kind: "segment", Label: fn.Label, CompanyID: fn.CompanyID,
+			SegmentID: seg.ID, SegmentCIDR: seg.CIDR, SegmentLabel: seg.Label, SegmentLayer: seg.Layer,
+			Zone: seg.Layer, EntryAssetID: link.EntryAssetID, EntrySource: link.Source,
+			PivotKinds: pivotKinds[seg.ID], Depth: link.Depth,
+		}
+		if link.HostAssetID > 0 {
+			if host, ok := byID[link.HostAssetID]; ok {
+				node.Summary = "经 " + host.label()
+			}
+		}
+		if desc := pivotDesc[seg.ID]; desc != "" {
+			node.Summary = strings.Join(nonEmpty(node.Summary, desc), " · ")
+		}
+		node.Summary = truncateTreeSummary(node.Summary, 240)
+		out[key] = node
+	}
+
+	// 成员归位。按资产 id 升序，成环时跳过哪一条是确定的。
+	ids := make([]int64, 0, len(byID))
+	for id := range byID {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		key := assetKey(id)
+		if parentOf[key] != "" || metaByID[id].segmentID <= 0 {
+			continue
+		}
+		segKey := segmentKey(metaByID[id].segmentID)
+		if _, ok := nodes[segKey]; !ok {
+			continue
+		}
+		// 入口主机不能挂进自己带出的网段。
+		if treeParentChainContains(segKey, key, parentOf) {
+			continue
+		}
+		parentOf[key] = segKey
+		nodes[key].Parent = segKey
+	}
+	return out, entryCount, nil
+}
+
+// segCompanyID 把网段的企业指针转成数值，0 表示没有企业。
+func segCompanyID(seg NetworkSegment) int64 {
+	if seg.CompanyID != nil {
+		return *seg.CompanyID
+	}
+	return 0
+}
+
+// treeParentChainContains 报告 want 是否是 target 或 target 的祖先，用来拒绝
+// 会成环的改挂。
+func treeParentChainContains(target, want string, parentOf map[string]string) bool {
+	seen := map[string]bool{}
+	for p := target; p != "" && !seen[p]; p = parentOf[p] {
+		if p == want {
+			return true
+		}
+		seen[p] = true
+	}
+	return false
+}
+
+func containsString(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}
+
+func nonEmpty(parts ...string) []string {
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func segmentKey(id int64) string { return "s:" + strconv.FormatInt(id, 10) }
 
 type assetFindingStats struct {
 	total, critical, high, medium, low int
@@ -408,6 +653,8 @@ func (d *DB) assetIDsMatching(dsl, typ string) (map[int64]bool, error) {
 func sortAssetTreeNodes(nodes []AssetTreeNode) {
 	rank := map[string]int{
 		"company": 0, "root_domain": 1, "ip": 1, "app": 1,
+		// 网段与它所挂的入口主机同级：网段是主机的下挂分组，不是主机的兄弟资产。
+		"segment":   1,
 		"subdomain": 2, "service": 3, "endpoint": 4,
 	}
 	sort.SliceStable(nodes, func(i, j int) bool {

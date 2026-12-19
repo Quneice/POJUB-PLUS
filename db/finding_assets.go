@@ -515,6 +515,7 @@ func (d *DB) assembleFindingAssetNodes(byID map[int64]*assetRow) (map[string]*Fi
 
 // attachCompanyNodes 给顶层资产(根域名 / IP / 应用)补企业父节点——只有资产确实
 // 归属了企业才会出现企业层,没归属的资产仍然自己就是顶层。
+// 资产库树里没有入口主机的网段节点也走这里：有所属企业时挂到企业节点。
 func (d *DB) attachCompanyNodes(nodes map[string]*FindingAssetNode, parentOf map[string]string) error {
 	want := map[int64]bool{}
 	for _, n := range nodes {
@@ -522,7 +523,7 @@ func (d *DB) attachCompanyNodes(nodes map[string]*FindingAssetNode, parentOf map
 			continue
 		}
 		switch n.Kind {
-		case "root_domain", "ip", "app":
+		case "root_domain", "ip", "app", "segment":
 			want[n.CompanyID] = true
 		}
 	}
@@ -565,7 +566,7 @@ func (d *DB) attachCompanyNodes(nodes map[string]*FindingAssetNode, parentOf map
 			continue
 		}
 		switch n.Kind {
-		case "root_domain", "ip", "app":
+		case "root_domain", "ip", "app", "segment":
 			key := companyKey(n.CompanyID)
 			if _, ok := nodes[key]; !ok {
 				continue
