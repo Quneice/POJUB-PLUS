@@ -880,9 +880,12 @@ FROM target t GROUP BY t.type ORDER BY t.type`, taskID, expID)
 // with no asset row of its own is the synthetic "r:<domain>". Out-of-scope
 // connector nodes (roots pulled in only to link subdomains, and the companies
 // above them) carry InScope=false and are rendered gray.
+//
+// 内外网资产层级追加两类节点：网段 "s:<网段 id>"（kind segment）和跳板
+// "p:<pivot id>"（kind pivot）。网段挂在它的入口主机下，成员资产挂在网段下。
 type CoverageGraphNode struct {
 	Key         string `json:"key"`
-	Kind        string `json:"kind"` // company|root_domain|subdomain|ip|service|app|endpoint
+	Kind        string `json:"kind"` // company|root_domain|subdomain|ip|service|app|endpoint|segment|pivot
 	Label       string `json:"label"`
 	Tested      bool   `json:"tested"`
 	InScope     bool   `json:"in_scope"`
@@ -897,13 +900,34 @@ type CoverageGraphNode struct {
 	AppName     string `json:"app_name,omitempty"`
 	PageTitle   string `json:"page_title,omitempty"`
 	StatusCode  int    `json:"status_code,omitempty"`
+
+	// 分区与内外网资产层级（设计文档 §5.5、§7）。分区由 AssetZone 推导，理由随节点
+	// 返回，界面上“分区及依据”直接展示它。
+	Zone            string `json:"zone,omitempty"` // internet|boundary|internal
+	ZoneReason      string `json:"zone_reason,omitempty"`
+	SegmentID       int64  `json:"segment_id,omitempty"`
+	SegmentCIDR     string `json:"segment_cidr,omitempty"`
+	SegmentLayer    string `json:"segment_layer,omitempty"`
+	SegmentLabel    string `json:"segment_label,omitempty"`
+	SegmentDepth    int    `json:"segment_depth,omitempty"`  // 仅网段节点：附属层级
+	EntryAssetID    int64  `json:"entry_asset_id,omitempty"` // 仅网段节点：记录的入口主机
+	EntrySource     string `json:"entry_source,omitempty"`   // 仅网段节点：manual|agent|pivot
+	ViaPivotID      int64  `json:"via_pivot_id,omitempty"`
+	PivotKind       string `json:"pivot_kind,omitempty"`
+	PivotStatus     string `json:"pivot_status,omitempty"`
+	AccessKind      string `json:"access_kind,omitempty"`
+	AccessPrivilege string `json:"access_privilege,omitempty"`
+	NetworkPosition string `json:"network_position,omitempty"`
 }
 
 // CoverageGraphEdge is a child→parent containment link (endpoint→service→
-// subdomain/ip→root_domain→company, app→company).
+// subdomain/ip→root_domain→company, app→company, segment→entry host,
+// asset→segment, pivot→entry host) or, when Rel is set, a network
+// reachability/trust edge in semantic direction (reaches|via|trusts|access).
 type CoverageGraphEdge struct {
 	Src string `json:"src"`
 	Dst string `json:"dst"`
+	Rel string `json:"rel,omitempty"`
 }
 
 // CoverageGraphData is the whole graph for one task.
@@ -914,6 +938,50 @@ type CoverageGraphData struct {
 
 func assetKey(id int64) string   { return "a:" + strconv.FormatInt(id, 10) }
 func companyKey(id int64) string { return "c:" + strconv.FormatInt(id, 10) }
+
+func pivotKey(id int64) string { return "p:" + strconv.FormatInt(id, 10) }
+
+// networkNodeKey maps a polymorphic network_paths endpoint to a coverage-graph key.
+func networkNodeKey(kind string, id int64) string {
+	switch kind {
+	case "asset":
+		return assetKey(id)
+	case "segment":
+		return segmentKey(id)
+	case "pivot":
+		return pivotKey(id)
+	}
+	return ""
+}
+
+// coverageAccessRank orders host_access privileges so the strongest active
+// foothold wins when an asset has several rows.
+func coverageAccessRank(privilege string) int {
+	switch privilege {
+	case "domain_admin":
+		return 5
+	case "system":
+		return 4
+	case "admin":
+		return 3
+	case "user":
+		return 2
+	case "":
+		return 0
+	default:
+		return 1
+	}
+}
+
+// coverageZoneOf 按节点已有的证据算分区。
+func coverageZoneOf(n *CoverageGraphNode) {
+	if n == nil {
+		return
+	}
+	n.Zone, n.ZoneReason = AssetZone(ZoneInput{
+		Kind: n.Kind, IP: n.IP, Domain: n.Domain, SegmentLayer: n.SegmentLayer, ViaPivot: n.ViaPivotID > 0,
+	})
+}
 
 // hostPortOf returns the (host, port) a service / endpoint node hangs off — the
 // domain if set, otherwise the URL host, otherwise the IP.
@@ -932,10 +1000,43 @@ func hostPortOf(n *CoverageGraphNode) (string, int) {
 	return host, port
 }
 
+// coverageNodeFromAsset 是一行资产在图里的节点（范围外的入口主机作灰色连接节点时用）。
+func coverageNodeFromAsset(a *Asset, inScope bool) CoverageGraphNode {
+	n := CoverageGraphNode{
+		Key: assetKey(a.ID), Kind: a.Type, AssetID: a.ID, InScope: inScope,
+		Domain: a.Domain, RootDomain: a.RootDomain, IP: a.IP, URL: a.URL,
+		ServiceType: a.ServiceType, AppName: a.AppName, PageTitle: a.PageTitle,
+		SegmentLabel: a.SegmentLabel, SegmentLayer: a.SegmentLayer,
+		NetworkPosition: a.NetworkPosition,
+	}
+	if a.CompanyID != nil {
+		n.CompanyID = *a.CompanyID
+	}
+	if a.Port != nil {
+		n.Port = *a.Port
+	}
+	if a.StatusCode != nil {
+		n.StatusCode = *a.StatusCode
+	}
+	if a.SegmentID != nil {
+		n.SegmentID = *a.SegmentID
+	}
+	if a.ViaPivotID != nil {
+		n.ViaPivotID = *a.ViaPivotID
+	}
+	n.Label = coverageNodeLabel(&n)
+	coverageZoneOf(&n)
+	return n
+}
+
 // BuildCoverageGraph assembles the full coverage graph for a task and its direct
 // read-only sources: every in-scope asset plus connector root domains/companies,
-// with current-or-source fact anchors reflected in Tested. The legacy expID
-// argument is retained for API compatibility; the task registry is authoritative.
+// with current-or-source fact anchors reflected in Tested.
+//
+// 网络部分（内外网资产层级）：纳入的网段是三者的并集——任务可见的
+// （ListSegments）、图内资产的 segment_id 引用到的、本任务 pivot 和路径指向的
+// （参照实现只取第一种，跨任务的网段会被丢掉）。网段按 ResolveSegmentLinks
+// 挂在入口主机下；入口主机不在图里时补一个灰色连接节点。
 func (s *AssetStore) BuildCoverageGraph(taskID, _ int64) (*CoverageGraphData, error) {
 	g := &CoverageGraphData{Nodes: []CoverageGraphNode{}, Edges: []CoverageGraphEdge{}}
 	if taskID <= 0 {
@@ -946,8 +1047,11 @@ SELECT a.id, a.type, COALESCE(a.company_id,0),
        COALESCE(a.domain,''), COALESCE(a.root_domain,''), COALESCE(a.ip,''),
        COALESCE(a.url,''), COALESCE(a.port,0), COALESCE(a.service_type,''),
        COALESCE(a.app_name,''), COALESCE(a.page_title,''), COALESCE(a.status_code,0),
-       (a.id IN (SELECT asset_id FROM tested)) AS tested
+       (a.id IN (SELECT asset_id FROM tested)) AS tested,
+       COALESCE(a.segment_id,0), COALESCE(sg.layer,''), COALESCE(sg.label,''), COALESCE(sg.cidr,''),
+       COALESCE(a.via_pivot_id,0), COALESCE(a.network_position,'unknown')
 FROM assets a JOIN target t ON t.id = a.id
+LEFT JOIN network_segments sg ON sg.id = a.segment_id
 ORDER BY a.id`, taskID)
 	if err != nil {
 		return nil, err
@@ -963,6 +1067,9 @@ ORDER BY a.id`, taskID)
 	companyIDs := map[int64]bool{} // referenced company ids (need a node)
 
 	add := func(n CoverageGraphNode) *CoverageGraphNode {
+		if n.Zone == "" {
+			coverageZoneOf(&n)
+		}
 		if _, ok := byKey[n.Key]; ok {
 			return byKey[n.Key]
 		}
@@ -977,7 +1084,9 @@ ORDER BY a.id`, taskID)
 		var companyID int64
 		if err := rows.Scan(&n.AssetID, &n.Kind, &companyID,
 			&n.Domain, &n.RootDomain, &n.IP, &n.URL, &n.Port, &n.ServiceType,
-			&n.AppName, &n.PageTitle, &n.StatusCode, &n.Tested); err != nil {
+			&n.AppName, &n.PageTitle, &n.StatusCode, &n.Tested,
+			&n.SegmentID, &n.SegmentLayer, &n.SegmentLabel, &n.SegmentCIDR,
+			&n.ViaPivotID, &n.NetworkPosition); err != nil {
 			return nil, err
 		}
 		n.Key = assetKey(n.AssetID)
@@ -1042,6 +1151,121 @@ WHERE type='root_domain' AND domain=$1 LIMIT 1`, root).Scan(&id, &companyID)
 		rootByDomain[root] = node.Key
 	}
 
+	nw := s.Network()
+	// --- 内外网资产层级：网段 / 跳板 -------------------------------------
+	// 纳入的网段：任务可见的 ∪ 图内资产引用到的 ∪ 本任务 pivot 和路径指向的。
+	segByID := map[int64]NetworkSegment{}
+	ensureSeg := func(id int64) {
+		if id <= 0 {
+			return
+		}
+		if _, ok := segByID[id]; ok {
+			return
+		}
+		if seg, err := nw.GetSegment(id); err == nil && seg != nil {
+			segByID[id] = *seg
+		}
+	}
+	if visible, err := nw.ListSegments(nil, taskID); err == nil {
+		for _, seg := range visible {
+			segByID[seg.ID] = seg
+		}
+	}
+	for _, n := range g.Nodes {
+		ensureSeg(n.SegmentID)
+	}
+	pivots, _ := nw.ListPivots(taskID, "")
+	for _, p := range pivots {
+		if p.TargetSegmentID != nil {
+			ensureSeg(*p.TargetSegmentID)
+		} else if p.TargetCIDR != "" {
+			// 只给了 target_cidr 的 pivot：按 CIDR 找网段，找不到不补。
+			if seg, err := nw.SegmentByCIDR(p.TargetCIDR); err == nil && seg != nil {
+				segByID[seg.ID] = *seg
+			}
+		}
+	}
+	paths, _ := nw.ListPaths(taskID)
+	for _, p := range paths {
+		if p.SrcKind == "segment" {
+			ensureSeg(p.SrcID)
+		}
+		if p.DstKind == "segment" {
+			ensureSeg(p.DstID)
+		}
+	}
+	segs := make([]NetworkSegment, 0, len(segByID))
+	for _, seg := range segByID {
+		segs = append(segs, seg)
+	}
+	// 入口归一与成员查询走库（网段数量很少，每个网段一次主键查询）。
+	hostOf := func(entry int64) (int64, bool) {
+		host, err := nw.HostAssetID(entry)
+		return host, err == nil && host > 0
+	}
+	segmentOf := func(host int64) int64 {
+		id, _ := nw.AssetSegmentID(host)
+		return id
+	}
+	links, _ := ResolveSegmentLinks(segs, pivots, hostOf, segmentOf)
+
+	for _, seg := range segs {
+		link := links[seg.ID]
+		label := seg.Label
+		if label == "" {
+			label = seg.CIDR
+		}
+		zone := seg.Layer
+		if !validZone(zone) {
+			zone = ZoneInternal
+		}
+		node := CoverageGraphNode{
+			Key: segmentKey(seg.ID), Kind: "segment", Label: label, InScope: false,
+			SegmentID: seg.ID, SegmentCIDR: seg.CIDR, SegmentLabel: seg.Label, SegmentLayer: seg.Layer,
+			Zone: zone, ZoneReason: "网段 " + seg.CIDR,
+			EntryAssetID: link.EntryAssetID, EntrySource: link.Source, SegmentDepth: link.Depth,
+		}
+		if seg.CompanyID != nil {
+			node.CompanyID = *seg.CompanyID
+			companyIDs[node.CompanyID] = true
+		}
+		add(node)
+		// 入口主机不在图里：补一个灰色连接节点，让网段仍然挂在它下面。
+		if link.HostAssetID > 0 {
+			if _, ok := byKey[assetKey(link.HostAssetID)]; !ok {
+				if assets, err := s.GetByIDs([]int64{link.HostAssetID}); err == nil && len(assets) == 1 && assets[0] != nil {
+					host := coverageNodeFromAsset(assets[0], false)
+					add(host)
+					if host.CompanyID > 0 {
+						companyIDs[host.CompanyID] = true
+					}
+				}
+			}
+		}
+	}
+	for _, p := range pivots {
+		label := p.Kind
+		if p.TargetCIDR != "" {
+			label += " → " + p.TargetCIDR
+		}
+		if p.ProxyURL != "" {
+			label += " " + p.ProxyURL
+		} else if p.ListenHost != "" {
+			label += " " + p.ListenHost
+		}
+		// 跳板跟着入口主机所在分区走：分区列里它和入口主机在同一列。
+		zone, zoneReason := ZoneInternal, "跳板 "+p.Kind
+		if p.EntryAssetID != nil {
+			if entry := byKey[assetKey(*p.EntryAssetID)]; entry != nil && entry.Zone != "" {
+				zone, zoneReason = entry.Zone, entry.ZoneReason
+			}
+		}
+		add(CoverageGraphNode{
+			Key: pivotKey(p.ID), Kind: "pivot", Label: label, InScope: false, ViaPivotID: p.ID,
+			PivotKind: p.Kind, PivotStatus: p.Status, Zone: zone, ZoneReason: zoneReason,
+		})
+	}
+
 	// Company nodes for every referenced company id — always gray context.
 	for id := range companyIDs {
 		key := companyKey(id)
@@ -1066,6 +1290,20 @@ WHERE type='root_domain' AND domain=$1 LIMIT 1`, root).Scan(&id, &companyID)
 		}
 		g.Edges = append(g.Edges, CoverageGraphEdge{Src: childKey, Dst: parentKey})
 	}
+	linkRel := func(src, dst, rel string) {
+		if src == "" || dst == "" || src == dst {
+			return
+		}
+		if _, ok := byKey[dst]; !ok {
+			return
+		}
+		for _, e := range g.Edges {
+			if e.Src == src && e.Dst == dst && e.Rel == rel {
+				return
+			}
+		}
+		g.Edges = append(g.Edges, CoverageGraphEdge{Src: src, Dst: dst, Rel: rel})
+	}
 	firstOf := func(keys ...string) string {
 		for _, k := range keys {
 			if k != "" {
@@ -1082,11 +1320,23 @@ WHERE type='root_domain' AND domain=$1 LIMIT 1`, root).Scan(&id, &companyID)
 		case "subdomain":
 			link(n.Key, rootByDomain[n.RootDomain])
 		case "root_domain", "app", "ip":
+			// 有网段的 ip 资产挂在网段下，不再直接连企业节点。
+			if n.Kind == "ip" && n.SegmentID > 0 {
+				if segNode, ok := byKey[segmentKey(n.SegmentID)]; ok && segNode != nil {
+					link(n.Key, segNode.Key)
+					continue
+				}
+			}
 			if n.CompanyID > 0 {
 				link(n.Key, companyKey(n.CompanyID))
 			}
 		case "service":
-			link(n.Key, firstOf(subByDomain[n.Domain], ipByAddr[n.IP], rootByDomain[n.RootDomain]))
+			host, _ := hostPortOf(n)
+			link(n.Key, firstOf(
+				subByDomain[n.Domain], subByDomain[host],
+				ipByAddr[n.IP], ipByAddr[host],
+				rootByDomain[n.RootDomain],
+			))
 		case "endpoint":
 			host, port := hostPortOf(n)
 			parent := firstOf(
@@ -1095,6 +1345,56 @@ WHERE type='root_domain' AND domain=$1 LIMIT 1`, root).Scan(&id, &companyID)
 				rootByDomain[n.RootDomain])
 			link(n.Key, parent)
 		}
+	}
+
+	// 挂接：网段 → 入口主机。没有入口的网段有所属企业时挂企业节点。
+	for _, seg := range segs {
+		segNodeKey := segmentKey(seg.ID)
+		if host := links[seg.ID].HostAssetID; host > 0 {
+			link(segNodeKey, assetKey(host))
+		} else if seg.CompanyID != nil {
+			link(segNodeKey, companyKey(*seg.CompanyID))
+		}
+	}
+	// 跳板：挂在入口主机下，并以 reaches 指向目标网段。
+	for _, p := range pivots {
+		if p.EntryAssetID != nil && *p.EntryAssetID > 0 {
+			link(pivotKey(p.ID), assetKey(*p.EntryAssetID))
+		}
+		if p.TargetSegmentID != nil && *p.TargetSegmentID > 0 {
+			linkRel(pivotKey(p.ID), segmentKey(*p.TargetSegmentID), "reaches")
+		}
+	}
+	// active host access → asset node badges (highest privilege wins; equal rank keeps the smallest id)
+	accesses, _ := nw.ListHostAccess(taskID, 0, "active")
+	for _, a := range accesses {
+		rank := coverageAccessRank(a.Privilege)
+		for i := range g.Nodes {
+			n := &g.Nodes[i]
+			if n.AssetID != a.AssetID || n.Key != assetKey(a.AssetID) {
+				continue
+			}
+			if rank > coverageAccessRank(n.AccessPrivilege) {
+				n.AccessKind, n.AccessPrivilege = a.Kind, a.Privilege
+			}
+		}
+	}
+	// Recorded reachability edges.
+	for _, p := range paths {
+		linkRel(networkNodeKey(p.SrcKind, p.SrcID), networkNodeKey(p.DstKind, p.DstID), p.Rel)
+	}
+	// 跨域访问路径成为显式的 入口 → 目标 边。
+	if rows, err := s.db.Query(`
+SELECT entry_asset_id, target_asset_id
+FROM asset_access_paths
+WHERE task_id = $1 AND entry_asset_id IS NOT NULL AND target_asset_id IS NOT NULL`, taskID); err == nil {
+		for rows.Next() {
+			var entry, target int64
+			if err := rows.Scan(&entry, &target); err == nil {
+				linkRel(assetKey(entry), assetKey(target), "access")
+			}
+		}
+		_ = rows.Close()
 	}
 	return g, nil
 }

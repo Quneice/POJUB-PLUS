@@ -147,6 +147,15 @@ func (f *segEntryFixture) ipTask(addr string) int64 {
 	return id
 }
 
+// scopeIP 以运营者身份把一个地址加进任务的测试范围。AddAutoScope 受归属闸门
+// 约束（没有基线的任务、公共基础设施地址都不收），测试里要用覆盖图就得走这条。
+func (f *segEntryFixture) scopeIP(addr string) {
+	f.t.Helper()
+	if _, err := f.as.AddAgentScope(f.task.ID, "ip", addr, "test baseline", "manual"); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // forceCompany 直接给资产打上企业（模拟企业归属已经算好的行）。
 func (f *segEntryFixture) forceCompany(assetID, companyID int64) {
 	f.t.Helper()

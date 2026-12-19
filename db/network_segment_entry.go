@@ -328,3 +328,21 @@ func (n *NetworkStore) assetNodeLabel(assetID int64) (string, error) {
 	}
 	return fmt.Sprintf("#%d", assetID), nil
 }
+
+// SegmentByCIDR 按 CIDR 找网段。同一 CIDR 可能在多个企业下各有一行，这里取
+// 无企业的优先、其余按 id 最小的。
+func (n *NetworkStore) SegmentByCIDR(cidr string) (*NetworkSegment, error) {
+	cidr = strings.TrimSpace(cidr)
+	if _, network, err := net.ParseCIDR(cidr); err == nil {
+		cidr = network.String()
+	}
+	row := n.db.QueryRow(`SELECT `+networkSegmentCols+` FROM network_segments
+WHERE cidr = $1
+ORDER BY CASE WHEN company_id IS NULL THEN 0 ELSE 1 END, id
+LIMIT 1`, cidr)
+	seg, err := scanNetworkSegment(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return seg, err
+}
