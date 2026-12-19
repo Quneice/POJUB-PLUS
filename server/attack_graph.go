@@ -273,6 +273,15 @@ func buildAttackGraph(
 			addEdge(pivotID, attackNodeID("segment", *p.TargetSegmentID), "reaches", "", p.OwnerPhase)
 		}
 	}
+	// 网段直接挂在入口主机上（network_segments.entry_asset_id）：补一条入口 → 网段
+	// 的可达边，让没有建隧道的横向路径（比如经双网卡主机直连）在这里也可见。
+	for _, s := range segments {
+		if s.EntryAssetID == nil || *s.EntryAssetID <= 0 {
+			continue
+		}
+		reachedSegments[s.ID] = true
+		addEdge(attackNodeID("asset", *s.EntryAssetID), attackNodeID("segment", s.ID), "reaches", "", "")
+	}
 	// External entry: assets with a finding and no incoming recorded path that
 	// are either explicitly external/boundary (or unclassified), or sit in a
 	// segment no pivot/path reaches yet. This keeps entry points visible even
@@ -447,6 +456,22 @@ func (s *Server) taskAttackGraph(w http.ResponseWriter, r *http.Request) {
 				segments = append(segments, seg)
 			}
 		}
+	}
+	// 直接挂接的入口主机也要有节点，否则入口 → 网段 的边指向一个不存在的节点。
+	var entryIDs []int64
+	for _, seg := range segments {
+		if seg.EntryAssetID != nil && *seg.EntryAssetID > 0 && !assetIDs[*seg.EntryAssetID] {
+			assetIDs[*seg.EntryAssetID] = true
+			entryIDs = append(entryIDs, *seg.EntryAssetID)
+		}
+	}
+	if len(entryIDs) > 0 {
+		more, err := as.GetByIDs(entryIDs)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		assets = append(assets, more...)
 	}
 	writeJSON(w, http.StatusOK, buildAttackGraph(assets, segments, pivots, accesses, paths, findings))
 }

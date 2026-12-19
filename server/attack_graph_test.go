@@ -187,3 +187,28 @@ VALUES ($1, '未授权访问', 'Grafana 未授权', 'high', 'confirmed', $2::jso
 		t.Fatal("graph has no edges")
 	}
 }
+
+func TestBuildAttackGraphDirectSegmentEntry(t *testing.T) {
+	// 网段直接挂在入口主机上（entry_asset_id），没有建隧道、没有 pivot。
+	entry := &db.Asset{ID: 61, Type: "ip", IP: "198.51.100.7", NetworkPosition: "external"}
+	member := &db.Asset{ID: 62, Type: "ip", IP: "10.60.0.5", NetworkPosition: "internal", SegmentID: i64p(12)}
+	seg := db.NetworkSegment{ID: 12, CIDR: "10.60.0.0/24", Label: "办公", Layer: "internal", EntryAssetID: i64p(61), EntrySource: db.SegmentEntrySourceAgent}
+
+	g := buildAttackGraph([]*db.Asset{entry, member}, []db.NetworkSegment{seg}, nil, nil, nil, nil)
+	edges := attackGraphEdgeSet(g)
+	if !edges["asset:61|reaches|segment:12"] {
+		t.Fatalf("missing entry→segment reaches edge; edges=%+v", g.Edges)
+	}
+	if edges["asset:62|reaches|segment:12"] {
+		t.Fatalf("a plain member must not become an entry edge")
+	}
+	seen := 0
+	for _, e := range g.Edges {
+		if e.Src == "asset:61" && e.Dst == "segment:12" && e.Rel == "reaches" {
+			seen++
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("edge appears %d times, want exactly once", seen)
+	}
+}
