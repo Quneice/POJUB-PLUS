@@ -163,3 +163,44 @@ func (s *AssetStore) autoAssign(ids []int64) {
 		log.Printf("[network] 自动归段失败（资产 %v）: %v", ids, err)
 	}
 }
+
+// AttachEntryOfSegments 给一页资产补上“以它为入口的网段”。列表接口调用；没有
+// 任何资产是入口时不发查询。
+func (s *AssetStore) AttachEntryOfSegments(assets []*Asset) error {
+	ids := make([]int64, 0, len(assets))
+	for _, a := range assets {
+		if a != nil && a.ID > 0 {
+			ids = append(ids, a.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.db.Query(`
+SELECT s.entry_asset_id, s.id, s.cidr, COALESCE(s.label,''), s.layer, COALESCE(s.entry_source,'')
+FROM network_segments s
+WHERE s.entry_asset_id = ANY($1::bigint[])
+ORDER BY s.id`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byAsset := map[int64][]EntrySegment{}
+	for rows.Next() {
+		var assetID int64
+		var es EntrySegment
+		if err := rows.Scan(&assetID, &es.ID, &es.CIDR, &es.Label, &es.Layer, &es.EntrySource); err != nil {
+			return err
+		}
+		byAsset[assetID] = append(byAsset[assetID], es)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, a := range assets {
+		if a != nil {
+			a.EntryOfSegments = byAsset[a.ID]
+		}
+	}
+	return nil
+}

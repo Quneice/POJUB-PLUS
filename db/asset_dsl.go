@@ -71,10 +71,11 @@ var knownArrayFields = map[string]string{
 
 // knownNumericFields maps DSL field name → SQL column name (integer).
 var knownNumericFields = map[string]string{
-	"port":        "port",
-	"status_code": "status_code",
-	"status":      "status_code",
-	"segment_id":  "segment_id",
+	"port":         "port",
+	"status_code":  "status_code",
+	"status":       "status_code",
+	"segment_id":   "segment_id",
+	"via_pivot_id": "via_pivot_id",
 }
 
 // validExtraKey 限定 extra.<key> DSL 字段名的字符集，避免把任意文本拼进 SQL 字面量。
@@ -101,7 +102,8 @@ func isKnownField(f string) bool {
 	}
 	switch f {
 	case "company_id", "task_id", "cidr", "batch",
-		"company", "company_name", "company_subtree_id", "company_tree_id":
+		"company", "company_name", "company_subtree_id", "company_tree_id",
+		"zone", "entry_of_segment":
 		return true
 	}
 	if strings.HasPrefix(f, "extra.") {
@@ -472,6 +474,44 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		default:
 			return "", fmt.Errorf("cidr 只支持 = 与 !=（网段包含）")
 		}
+	}
+
+	// zone：资产所在分区（internet 互联网 / boundary 边界 / internal 内网）。表达式与
+	// db.AssetZone 是同一规则的两份实现，改一处要对照另一处。
+	if f == "zone" {
+		if e.Op != "=" && e.Op != "==" && e.Op != "!=" {
+			return "", fmt.Errorf("zone 只支持 = 与 !=（分区匹配）")
+		}
+		zone := strings.ToLower(strings.TrimSpace(e.Value))
+		if !validZone(zone) {
+			return "", fmt.Errorf("zone 只接受 internet/boundary/internal，收到 %q", e.Value)
+		}
+		op := "="
+		if e.Op == "!=" {
+			op = "<>"
+		}
+		return "(" + assetZoneSQLFor("") + ") " + op + " " + b.next(zone), nil
+	}
+
+	// entry_of_segment：是否为某个网段的入口主机（资产树和覆盖图把网段挂在它下面）。
+	if f == "entry_of_segment" {
+		if e.Op != "=" && e.Op != "==" && e.Op != "!=" {
+			return "", fmt.Errorf("entry_of_segment 只支持 = 与 !=")
+		}
+		switch strings.ToLower(e.Value) {
+		case "true", "false":
+		default:
+			return "", fmt.Errorf("entry_of_segment 只接受 true/false，收到 %q", e.Value)
+		}
+		want := strings.ToLower(e.Value) == "true"
+		if e.Op == "!=" {
+			want = !want
+		}
+		exists := "EXISTS (SELECT 1 FROM network_segments es WHERE es.entry_asset_id = assets.id)"
+		if want {
+			return exists, nil
+		}
+		return "NOT " + exists, nil
 	}
 
 	// numeric fields

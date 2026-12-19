@@ -71,14 +71,29 @@ type Asset struct {
 	CreatedByBatch string         `json:"created_by_batch,omitempty"`
 	BatchID        string         `json:"batch_id,omitempty"`
 	// 内网资产模型（item 18）：网络位置与分段/跳板关联
-	NetworkPosition   string `json:"network_position,omitempty"`
-	SegmentID         *int64 `json:"segment_id,omitempty"`
-	ViaPivotID        *int64 `json:"via_pivot_id,omitempty"`
-	SegmentLabel      string `json:"segment_label,omitempty"`
-	LastSeen          string `json:"last_seen"`
-	TaskSource        string `json:"task_source,omitempty"`
-	TaskSourceSummary string `json:"task_source_summary,omitempty"`
-	TaskSourceNodeID  *int64 `json:"task_source_node_id,omitempty"`
+	NetworkPosition string `json:"network_position,omitempty"`
+	SegmentID       *int64 `json:"segment_id,omitempty"`
+	ViaPivotID      *int64 `json:"via_pivot_id,omitempty"`
+	SegmentLabel    string `json:"segment_label,omitempty"`
+	// 内外网资产层级：所属网段的层、该网段的入口主机标签、所在分区，以及以本资产
+	// 为入口的网段。Zone 由 AssetZone 在读取时推导，不落库。
+	SegmentLayer      string         `json:"segment_layer,omitempty"`
+	SegmentEntryLabel string         `json:"segment_entry_label,omitempty"`
+	Zone              string         `json:"zone,omitempty"`
+	EntryOfSegments   []EntrySegment `json:"entry_of_segments,omitempty"`
+	LastSeen          string         `json:"last_seen"`
+	TaskSource        string         `json:"task_source,omitempty"`
+	TaskSourceSummary string         `json:"task_source_summary,omitempty"`
+	TaskSourceNodeID  *int64         `json:"task_source_node_id,omitempty"`
+}
+
+// EntrySegment 是以某个资产为入口主机的一个网段。
+type EntrySegment struct {
+	ID          int64  `json:"id"`
+	CIDR        string `json:"cidr"`
+	Label       string `json:"label,omitempty"`
+	Layer       string `json:"layer"`
+	EntrySource string `json:"entry_source,omitempty"`
 }
 
 // AuthItem is one entry in the auth array.
@@ -1495,7 +1510,11 @@ const assetSelectCols = `SELECT id, type, company_id, array_to_json(task_ids)::t
        COALESCE(note,''), array_to_json(tags)::text, COALESCE(importance,''), COALESCE(asset_status,''),
        COALESCE(source_type,''), COALESCE(source_detail::text,'{}'), COALESCE(created_by_batch,''), COALESCE(batch_id,''),
        COALESCE(network_position,'unknown'), segment_id, via_pivot_id,
-       COALESCE((SELECT ns.label FROM network_segments ns WHERE ns.id = assets.segment_id),'')
+       COALESCE((SELECT ns.label FROM network_segments ns WHERE ns.id = assets.segment_id),''),
+       COALESCE((SELECT ns.layer FROM network_segments ns WHERE ns.id = assets.segment_id),''),
+       COALESCE((SELECT COALESCE(NULLIF(eh.ip,''), NULLIF(eh.domain,''), NULLIF(eh.url,''), '')
+                 FROM network_segments es JOIN assets eh ON eh.id = es.entry_asset_id
+                 WHERE es.id = assets.segment_id),'')
 FROM assets`
 
 // GetByIDs returns assets with the given ids (order preserved by id array order).
@@ -1624,6 +1643,7 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 			&a.Note, &tagsRaw, &a.Importance, &a.AssetStatus,
 			&a.SourceType, &detailRaw, &a.CreatedByBatch, &a.BatchID,
 			&a.NetworkPosition, &segmentID, &viaPivotID, &a.SegmentLabel,
+			&a.SegmentLayer, &a.SegmentEntryLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -1639,6 +1659,12 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 			v := viaPivotID.Int64
 			a.ViaPivotID = &v
 		}
+		// 分区与 assetZoneSQLFor 是同一规则的两份实现，逐例一致性由
+		// TestAssetZoneSQLMatchesGo 守着。列表行在 Go 侧算，省掉每行一次
+		// 带函数调用的 SQL 表达式。
+		a.Zone, _ = AssetZone(ZoneInput{
+			Kind: a.Type, IP: a.IP, Domain: a.Domain, SegmentLayer: a.SegmentLayer, ViaPivot: a.ViaPivotID != nil,
+		})
 		if port.Valid {
 			p := int(port.Int64)
 			a.Port = &p
