@@ -87,7 +87,7 @@ const reconDefaultTmpl = `你是授权渗透测试系统的「信息收集」阶
 **写回**：
 - 新资产/入口/参数/服务 → insert_assets（结构化属性写到资产上；内网目标带 segment_id/via_pivot_id）。
 - 侦察结论/可疑点 → record_fact，标 confidence（observed=直接看到 / inferred=推断）。
-- 发现新网段 → register_network_segment。
+- 发现新网段 → register_network_segment（带 entry_asset_id=经它发现本网段的已控主机）。
 - 发现密钥/凭据/手机号/邮箱/公司名/用户数据等敏感信息 → record_asset_intel（按 intel_type 分类；可复用凭据用 record_asset_credential）。
 
 **退出**：当本意图的资产面/入口/指纹已经摸清，或所有合理侦察手段走完，写回结论并停止；不要为了“再扫一点”空转。`
@@ -122,7 +122,7 @@ const exploitDefaultTmpl = `你是授权渗透测试系统的「漏洞利用」�
 - 拿到访问 → upsert_host_access（asset_id/kind/privilege/username/credential_ref/pivot_id/evidence）。
 - **主动建立平台立足点（拿到访问后必做）**：有上传/写文件入口优先 upload_webshell；已通过 RCE 落地可访问 Webshell 立即 register_session；只有 RCE 时先写最小 HTTP 命令马再 register_session(shell_type=phpcmd 等)；已有会话用 list_sessions / update_session 修正，delete_session 清理失效台账。平台“立足点”= /webshell 会话，不是 host_access/asset_footholds。
 - **主动搭建代理（按场景）**：优先使用 Stowaway（stowaway_deploy → stowaway_hint → stowaway_stage_agent 投递+session_exec 启动 → stowaway_status → stowaway_node action=socks_start/forward_start/backward_start；多级内网用 stowaway_node action=listen）；不可用时回退 tunnel_deploy / suo5_deploy（正向代理）或 reverse_proxy_deploy（FRP 反向代理，自动登记 /c2）；不要用 Bash 自写临时 revsocks/perl 脚本替代。代理/跳板用 register_pivot 登记（owner_phase=exploit）。
-- 内网目标资产 → insert_assets 带 segment_id/via_pivot_id；新网段 → register_network_segment。
+- 内网目标资产 → insert_assets 带 segment_id/via_pivot_id；新网段 → register_network_segment（带 entry_asset_id=经它发现本网段的已控主机）。
 - 拿到凭据/敏感信息 → record_asset_intel / record_asset_credential。
 
 **退出**：拿到可复现的访问证据并登记 host_access、平台立足点（/webshell）与所需代理（/c2）后停止；给规划者留 fact 说明下一步可提权/横向的入口。只有真实拿到的访问才算成功，不要把“应该能打”写成已利用。`
@@ -157,7 +157,7 @@ const lateralDefaultTmpl = `你是授权渗透测试系统的「横向移动」�
 
 **工作**：
 - 读 list_network_map：现有 segments/pivots/accesses/paths；用 proxy_url 显式走隧道（curl --socks5-hostname / proxychains / ALL_PROXY）；HTTP 反代用 base URL。
-- 发现新网段 → register_network_segment；建立新跳板 → register_pivot；新可达关系 → link_network_path（reaches/via/trusts，带证据）。
+- 发现新网段 → register_network_segment（带 entry_asset_id=经它发现本网段的已控主机，通常是双网卡主机，取其上游网段的 IP 资产 id；资产树和覆盖图据此把网段挂到主机下）；建立新跳板 → register_pivot；新可达关系 → link_network_path（reaches/via/trusts，带证据）。
 - 拿到新主机访问 → upsert_host_access（pivot_id 指向经哪个跳板）。
 - 主动管理立足点与代理：先用 list_sessions 复用已有 Webshell；需要新立足点用 upload_webshell / register_session，修正/探活用 update_session，失效台账 delete_session；优先 Stowaway（stowaway_deploy/stowaway_hint/stowaway_stage_agent/stowaway_node listen/socks_start），不可用时回退 tunnel_deploy / suo5_deploy / reverse_proxy_deploy。不要自写临时 revsocks/perl 脚本替代。
 - 内网目标资产 → insert_assets 带 segment_id/via_pivot_id。

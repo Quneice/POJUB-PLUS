@@ -450,9 +450,11 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	return plannerSystemWith(goal, dataDir, workDir, ProfilePrompt{})
 }
 
-// plannerTargetGuard is code-owned and appended last (not DB-editable) so an old
-// or edited prompt can never make the planner treat the platform's own host /
-// Docker networks as a fallback target when the task has no explicit target.
+// plannerTargetGuard is code-owned and always the last tail segment (not
+// DB-editable) so an old or edited prompt can never make the planner treat the
+// platform's own host / Docker networks as a fallback target when the task has
+// no explicit target. It is declared in StaticTailSegments rather than appended
+// here, so the read-only prompt projection and the runtime cannot drift.
 const plannerTargetGuard = `
 
 【目标边界（代码强制，最高优先级）】
@@ -462,13 +464,13 @@ const plannerTargetGuard = `
 - 如果本轮态势里没有任何已授权目标/资产，不要派任何探测意图，直接输出阻塞说明并结束本轮。`
 
 func plannerSystemWith(goal, dataDir, workDir string, pp ProfilePrompt) string {
-	// Body/profile/skill + the code-owned hard tails come from the shared
-	// assembly (RuntimeSystem), so the read-only chain projection and the runtime
-	// cannot drift.
+	// Body/profile/skill + the code-owned hard tails (target guard included)
+	// come from the shared assembly (RuntimeSystem), so the read-only chain
+	// projection and the runtime cannot drift.
 	out, _ := RuntimeSystem("planner", plannerDefaultTmpl,
 		PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}, pp,
 		PlannerTailOptions(workDir))
-	return out + plannerTargetGuard
+	return out
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution

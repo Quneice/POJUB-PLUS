@@ -172,7 +172,10 @@ func TestChatFallbackUsesAgentDefault(t *testing.T) {
 	SkillIndexBlock = nil
 
 	vars := chatVars{DataDir: "/data", Now: nowStr()}
-	want := renderSystemWith("auto", DefaultPromptFor("auto"), vars, ProfilePrompt{}) + chatWorkDirSpec("/work")
+	// 尾部从 StaticTailSegments 取，不在这里写死组成：auto 也会打进内网，
+	// 带内网资产登记规约，写死的话规约一改这里就报假漂移。
+	want := renderSystemWith("auto", DefaultPromptFor("auto"), vars, ProfilePrompt{}) +
+		JoinPromptSegments(StaticTailSegments("auto", ChatTailOptions("/work")))
 	got := chatSystemWith("auto", "/data", "/work", ProfilePrompt{})
 	normalize := func(s string) string {
 		return regexp.MustCompile(`\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S+`).ReplaceAllString(s, "<NOW>")

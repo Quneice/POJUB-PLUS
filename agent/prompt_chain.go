@@ -154,6 +154,8 @@ func StaticTailSegments(agentKey string, o TailOptions) []PromptSegment {
 			code("blackboard", "规划黑板", blackboardPlannerGuidance),
 			code("untrusted_output", "不可信工具输出边界", untrustedOutputGuidance),
 			code("internal_asset_registration", "内网资产登记规约", internalAssetRegistrationBlock),
+			// 最后一段：目标边界必须压在其它所有尾部之后。
+			code("target_guard", "目标边界（代码强制）", plannerTargetGuard),
 		}
 
 	case "worker", "recon", "vuln_test", "exploit", "privesc", "lateral", "cleanup":
@@ -229,6 +231,10 @@ func StaticTailSegments(agentKey string, o TailOptions) []PromptSegment {
 			)
 		case "retester":
 			out = append(out, code("engagement_framing", "交战框定", engagementFraming))
+		}
+		// pentest / auto 会自己打进内网：登记规约对它们同样生效。
+		if internalAssetAgent(agentKey) {
+			out = append(out, code("internal_asset_registration", "内网资产登记规约", internalAssetRegistrationBlock))
 		}
 		return out
 	}
