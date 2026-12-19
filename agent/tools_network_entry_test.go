@@ -22,6 +22,8 @@ type segToolFixture struct {
 	segIDs   []int64
 	assetIDs []int64
 	coIDs    []int64
+	hosts    []string // 登记过程派生出来的地址类资产，按地址清理
+	urls     []string
 }
 
 func newSegToolFixture(t *testing.T, companyIDs ...int64) *segToolFixture {
@@ -41,6 +43,12 @@ func newSegToolFixture(t *testing.T, companyIDs ...int64) *segToolFixture {
 		}
 		if len(f.assetIDs) > 0 {
 			_, _ = d.Exec(`DELETE FROM assets WHERE id = ANY($1::bigint[])`, f.assetIDs)
+		}
+		for _, u := range f.urls {
+			_, _ = d.Exec(`DELETE FROM assets WHERE url = $1`, u)
+		}
+		if len(f.hosts) > 0 {
+			_, _ = d.Exec(`DELETE FROM assets WHERE domain = ANY($1::text[]) OR (type = 'ip' AND ip = ANY($1::text[]))`, f.hosts)
 		}
 		_ = d.DeleteTask(f.task.ID)
 		for _, id := range f.coIDs {

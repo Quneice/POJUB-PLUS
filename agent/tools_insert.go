@@ -427,20 +427,11 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					errs = append(errs, errEntry{Index: i, Error: err.Error()})
 					continue
 				}
-				if quarantined {
-					quarantinedCount++
-					results = append(results, result{Index: i, ID: id, Type: typ})
-					warnings = append(warnings, map[string]any{
-						"index": i, "asset": assetInputLabel(item), "asset_id": id, "quarantined": true,
-						"warning": "已隔离（未挂到本任务）：" + quarantineReason + "。如认为属于目标，请用 add_task_scope 申请并等待运营者批准，不要换个工具重新写入。",
-					})
-					continue
-				}
-				results = append(results, result{Index: i, ID: id, Type: typ})
-				t.writes.Assets++
-				t.anchorOwner(id)
-				// 内网资产模型关联：资产 upsert 成功后再回写 segment/pivot。回写失败
-				// 只记 error，不能让已保存的资产消失。
+				// 内网资产模型关联：资产 upsert 成功后回写 segment/pivot，然后是网络位置。
+				// 放在隔离分支之前——被隔离的资产也要回写：隔离只是“不挂任务”，
+				// 所属网段与分区是资产自身的属性，运营者在隔离区和覆盖图里要看到它
+				// 属于哪个网段、经哪台主机可达。回写失败只记 error，不能让已保存的
+				// 资产消失。
 				if item.SegmentID != nil || item.ViaPivotID != nil {
 					if nerr := t.as.Network().SetAssetNetwork(id, item.SegmentID, item.ViaPivotID); nerr != nil {
 						errs = append(errs, errEntry{Index: i, Error: "资产已保存，网络关联回写失败：" + nerr.Error()})
@@ -457,6 +448,18 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						errs = append(errs, errEntry{Index: i, Error: "资产已保存，网络位置回写失败：" + perr.Error()})
 					}
 				}
+				if quarantined {
+					quarantinedCount++
+					results = append(results, result{Index: i, ID: id, Type: typ})
+					warnings = append(warnings, map[string]any{
+						"index": i, "asset": assetInputLabel(item), "asset_id": id, "quarantined": true,
+						"warning": "已隔离（未挂到本任务）：" + quarantineReason + "。如认为属于目标，请用 add_task_scope 申请并等待运营者批准，不要换个工具重新写入。",
+					})
+					continue
+				}
+				results = append(results, result{Index: i, ID: id, Type: typ})
+				t.writes.Assets++
+				t.anchorOwner(id)
 				if taskID > 0 {
 					var sourceNodeID *int64
 					if t.ownerNode > 0 {
